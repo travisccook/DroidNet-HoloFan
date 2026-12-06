@@ -24,8 +24,10 @@ no restart; per clip figures; the gaps in the replies; the time from each
 command to its '[mcu]' reply and to the PlayInfo change; the totals, with any
 meshlog outage. An ask is never paired with an answer, because one lost answer
 would shift every pairing after it: 'no answer' is the raw lines sent less the
-answers seen, and a gap is two or more asks between neighbouring PlayInfo
-answers. A meshlog outage runs from its first '# ws error' to the '# connected'
+answers seen. A gap is a stretch of a run with two or more asks and no PlayInfo
+answer, longer than GAP_STEPS of the run's ask spacings: between neighbouring
+answers, or from the run's first ask to its first answer; or two or more asks
+after the run's last answer. A meshlog outage runs from its first '# ws error' to the '# connected'
 that ends it. --since and --until keep the entries whose time of day is inside
 them; a --since later than the --until is a span across midnight.
 Exit status: 0 printed, 1 an unreadable file or a bad time.
@@ -44,6 +46,9 @@ Constants:
                  reply, or answer other than PlayInfo and busy, after it, when
                  it comes at most this long after it and before the next
                  command that is not a query.
+    GAP_STEPS    a gap is longer than this many ask spacings (the median
+                 spacing of the run's asks): a lost answer leaves about two,
+                 answers that come a little early or late leave fewer.
 """
 import argparse
 import bisect
@@ -63,6 +68,7 @@ BESIDE_S = 0.5
 COMMANDED_S = 3.0
 DETECT_S = 0.6
 REPLY_WINDOW_S = 5.0
+GAP_STEPS = 1.5
 CLOCK_EPS_S = 1e-6        # log times are whole ms; keeps an exact boundary inside when float sums miss it by a hair
 
 MCU = hfbench.TERM + "[mcu] "                # the fan's lines about its MCU
@@ -262,19 +268,39 @@ def ask_counts(entries) -> Dict[str, int]:
 
 
 def gaps(entries, rd: List[Reading]) -> List[Gap]:
-    """Each pair of neighbouring readings with two or more POLL asks sent in
-    (a.t, b.t], and two or more asks after the last reading (trailing: from
-    that reading to the last ask)."""
+    """The gaps of each run, a run being the entries from one 'playpoll start'
+    mark to the next (and those before the first): see run_gaps."""
     asks = [e.t for e in entries if sent_payload(e) == POLL]     # in time order, as entries are
+    edges = [-math.inf] + [e.t for e in entries if e.dir == "#" and START_RE.fullmatch(e.text)] + [math.inf]
     out = []
+    for lo, hi in zip(edges, edges[1:]):
+        out += run_gaps([t for t in asks if lo <= t < hi], [r for r in rd if lo <= r.t < hi])
+    return out
+
+
+def run_gaps(asks: List[float], rd: List[Reading]) -> List[Gap]:
+    """One run's gaps, from its POLL ask times and readings (each in time
+    order), when it has two or more asks: each pair of neighbouring readings
+    with two or more asks in (a.t, b.t] and more than GAP_STEPS median ask
+    spacings apart; the same from the first ask to the first reading; and
+    two or more asks after the last reading, or with no reading at all
+    (trailing: to the last ask)."""
+    if len(asks) < 2:
+        return []
+    if not rd:
+        return [Gap(asks[0], asks[-1], len(asks), True)]
+    longest = GAP_STEPS * statistics.median(b - a for a, b in zip(asks, asks[1:])) + CLOCK_EPS_S
+    out = []
+    lead = bisect.bisect_right(asks, rd[0].t)
+    if lead >= 2 and rd[0].t - asks[0] > longest:
+        out.append(Gap(asks[0], rd[0].t, lead, False))
     for a, b in zip(rd, rd[1:]):
         n = bisect.bisect_right(asks, b.t) - bisect.bisect_right(asks, a.t)
-        if n >= 2:
+        if n >= 2 and b.t - a.t > longest:
             out.append(Gap(a.t, b.t, n, False))
-    if rd:
-        after = asks[bisect.bisect_right(asks, rd[-1].t):]
-        if len(after) >= 2:
-            out.append(Gap(rd[-1].t, after[-1], len(after), True))
+    after = asks[bisect.bisect_right(asks, rd[-1].t):]
+    if len(after) >= 2:
+        out.append(Gap(rd[-1].t, after[-1], len(after), True))
     return out
 
 

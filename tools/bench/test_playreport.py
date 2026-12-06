@@ -253,6 +253,50 @@ class CountTest(Base):
         g = playreport.gaps(e, rd)[-1]
         self.assertEqual((clock(g.t), clock(g.end), g.asks, g.trailing), ("19:00:05.9", "19:00:07.2", 2, True))
 
+    @staticmethod
+    def run_lines(start, rate, latencies, lost=(), seconds=None):
+        """A playpoll run's lines: a start mark at 10:00:<start>, one ask per
+        latency on the 1 / rate grid, and the answer to each ask not in lost
+        that latency later."""
+        def at(t):
+            return f"10:00:{t:06.3f}"
+        n = len(latencies)
+        lines = [f"{at(start)} # MARK playpoll start {rate:g} Hz {seconds or n / rate:g} s"]
+        for k, latency in enumerate(latencies):
+            t = start + k / rate
+            lines.append(f"{at(t)} sent ;wHoloFan,#HLFXget_playinfo")
+            if k not in lost:
+                lines.append(f'{at(t + latency)} rece [TERM:16][mcu] 31 bytes: PlayInfo "07-Rings.bin" playing {k} 15|')
+        return lines
+
+    @staticmethod
+    def found(lines):
+        e = hfbench.parse_log(lines)
+        return [(hfbench.fmt_clock(g.t, 2), hfbench.fmt_clock(g.end, 2), g.asks, g.trailing)
+                for g in playreport.gaps(e, playreport.readings(e))]
+
+    def test_answer_jitter_at_4_hz_is_no_gap_and_a_lost_answer_is(self):
+        # 0.22 s and 0.33 s answers put two asks between some neighbouring
+        # answers, 0.36 s apart: no answer is lost, so no gap
+        jitter = [0.22, 0.33] * 4
+        self.assertEqual(self.found(self.run_lines(0, 4, jitter)), [])
+        self.assertEqual(self.found(self.run_lines(0, 4, jitter, lost={3})),
+                         [("10:00:00.72", "10:00:01.22", 2, False)])
+
+    def test_a_fan_silent_from_the_start_of_a_run(self):
+        self.assertEqual(self.found(self.run_lines(0, 2, [0.3] * 6, lost={0, 1, 2})),
+                         [("10:00:00.00", "10:00:01.80", 4, False)])
+        self.assertEqual(self.found(self.run_lines(0, 2, [0.3] * 6, lost=set(range(6)))),
+                         [("10:00:00.00", "10:00:02.50", 6, True)])
+        self.assertEqual(self.found(self.run_lines(0, 4, [0.3] * 4)), [])     # the first answer after the 2nd ask
+
+    def test_each_run_keeps_its_own_ask_spacing(self):
+        # a 2 Hz run, then a 4 Hz run whose second answer is lost: the 4 Hz
+        # run's gap shows, and the pause between the runs is no gap
+        lines = (self.run_lines(0, 2, [0.3] * 6) + ["10:00:03.000 # MARK playpoll end sent=6 failed=0"]
+                 + self.run_lines(4, 4, [0.3] * 4, lost={1}) + ["10:00:05.500 # MARK playpoll end sent=4 failed=0"])
+        self.assertEqual(self.found(lines), [("10:00:04.30", "10:00:04.80", 2, False)])
+
     def test_command_times(self):
         (c,) = playreport.command_times(self.e, self.rs)
         self.assertEqual((c.payload, c.group, round(c.mcu_s, 2), round(c.change_s, 2)), ("#HLFT07", "#HLFT", 1.05, 0.9))
