@@ -8,15 +8,23 @@ tools are for development and bench tests.
 ## How the bench tools reach the mesh
 
 The mesh tools do not talk to the fan directly. They send WCB commands through
-a DroidNet Pi: a Raspberry Pi with a WCB on its USB port (/dev/ttyUSB0) that
-serves POST /api/wcb/command (port 80) and a read-only serial WebSocket
-(port 8080). You name that Pi yourself; nothing defaults to a particular
-machine:
+a DroidNet Pi: a Raspberry Pi with a WCB on its USB port (/dev/ttyUSB0 unless
+you give another) that serves POST /api/wcb/command (port 80) and a read-only
+serial WebSocket (port 8080). You name that Pi yourself; nothing defaults to a
+particular machine:
 
     hfbench.py      --host <name.local> or $HFBENCH_HOST (or --host-ip A.B.C.D)
     ota_fan.sh      WCB_HOST=<name>          (without .local)
-    meshlog.py, send.py, probe.py, soak.py, wcbwatch.py
+    meshlog.py, send.py, playpoll.py, probe.py, soak.py, wcbwatch.py
                     HOST as the first argument (without .local; they add it)
+                    (playpoll.py also takes HOST.local or an IPv4 address,
+                    and resolves it once)
+
+    meshlog.py, hfbench.py, send.py, playpoll.py
+                    --port P or $HFPORT: the WCB's port on the Pi when it
+                    is not /dev/ttyUSB0 (GET /api/wcb/listeners lists it)
+    probe.py, soak.py, wcbwatch.py
+                    always /dev/ttyUSB0
 
 hfbench.py refuses WCB setters (`?X,<value>`): only the read-only `?WDP,DUMP`
 and `?BACKUP` pass. It also refuses whatever a WCB would read as a second
@@ -72,6 +80,14 @@ Changing a WCB's settings is left to you, by hand.
     hfbench.py          send / run-until / query / mark / summary over that log
                           hfbench.py send '#HLFS' --host <pi.local>
                           hfbench.py summary LOGFILE
+    playpoll.py         ask the fan what plays (#HLFXget_playinfo) RATE times
+                        a second for SECONDS (at most 4 and 600), with
+                        "playpoll start" / "playpoll end" marks in the log
+                          playpoll.py HOST RATE SECONDS [--port P] [--log FILE]
+    playreport.py       read a meshlog log: PlayInfo timeline, restarts and
+                        the MCU lines beside them, gaps in the replies, busy
+                        counts, command to [mcu] reply times
+                          playreport.py LOGFILE [--since HH:MM:SS] [--until HH:MM:SS]
     send.py             fire-and-forget WCB commands
                           send.py HOST cmd [cmd ...]
     wcbwatch.py         send commands and watch the WCB's lines
@@ -84,6 +100,8 @@ Changing a WCB's settings is left to you, by hand.
                           silences.py RECORDING [--start HH:MM:SS]
     av_offset.py        audio/video offset from a phone video of the sync clip
                           av_offset.py VIDEO
+
+playpoll.py and playreport.py have not yet been used on a fan.
 
 send.py exits with an error when a command could not be sent, and probe.py
 counts such commands; both go on with the rest. clip_put.py refuses --pre
