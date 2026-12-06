@@ -11,7 +11,8 @@ per entry: "HH:MM:SS.mmm <dir> <text>" (dir rece / sent / raw / "# ...").
     hfbench.py summary [FILE] [--since HH:MM:SS] [--until HH:MM:SS]
 
 Common options: --log FILE (default $HFLOG, else /tmp/hf_mesh.log), --host
-(default $HFBENCH_HOST, resolved once, IPv4 only) or --host-ip A.B.C.D.
+(default $HFBENCH_HOST, resolved once, IPv4 only) or --host-ip A.B.C.D,
+--port P (the WCB's port on the Pi; default $HFPORT, else /dev/ttyUSB0).
 
 CMD gets ';wHoloFan,' in front unless it is ';w<node>,<payload>' (another
 node, e.g. ';wHoloLifter,#HLF0') or starts with '?' (a WCB command: only the
@@ -36,7 +37,7 @@ import urllib.request
 from collections import namedtuple
 from types import SimpleNamespace
 
-PORT = "/dev/ttyUSB0"                        # the WCB's USB port on the Pi
+PORT = "/dev/ttyUSB0"                        # the WCB's USB port on the Pi (default; $HFPORT or --port)
 DEFAULT_LOG = os.environ.get("HFLOG", "/tmp/hf_mesh.log")
 WCB_READ_ONLY = ("?WDP,DUMP", "?BACKUP")    # the only WCB commands let through
 FAN_KEYS = ("TERM:16", "WCB16", "HoloFan", "#HL:FAN", "OFFLINE", "ONLINE", "# MARK", "HoloLifter,#HLF")
@@ -46,15 +47,30 @@ TERM = "[TERM:16]"                           # RTERM lines from node 16 (the fan
 
 # ------------------------------------------------------------------ network
 
-def wcb_sender(host, host_ip=None, timeout=10.0):
+def wcb_port(environ=None):
+    """The WCB's port on the Pi: $HFPORT when it is set and not empty, else PORT."""
+    env = os.environ if environ is None else environ
+    return env.get("HFPORT") or PORT
+
+
+def check_port(text):
+    """--port's type: a device path under /dev (argparse also checks a string
+    default with it, so a mistyped $HFPORT is refused before anything is sent)."""
+    if re.fullmatch(r"/dev/[A-Za-z0-9._:+/-]+", text):
+        return text
+    raise argparse.ArgumentTypeError(
+        f"port {text!r}: want the WCB's device path on the Pi, e.g. /dev/ttyUSB0 (GET /api/wcb/listeners lists it)")
+
+
+def wcb_sender(host, host_ip=None, timeout=10.0, port=PORT):
     """The only network code. Resolve host once (IPv4: a .local name takes 5 s
     per lookup on macOS otherwise) and return send(cmd): True, or what went
-    wrong. Tests replace this function."""
+    wrong. port: the WCB's port on the Pi. Tests replace this function."""
     ip = host_ip or socket.getaddrinfo(host, 80, socket.AF_INET)[0][4][0]
     url = f"http://{ip}/api/wcb/command"
 
     def send(cmd):
-        body = json.dumps({"port": PORT, "command": cmd, "expect_reply": False}).encode()
+        body = json.dumps({"port": port, "command": cmd, "expect_reply": False}).encode()
         req = urllib.request.Request(url, body, {"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -704,6 +720,8 @@ def main(argv=None):
     net.add_argument("--host", default=os.environ.get("HFBENCH_HOST"),
                      help="the DroidNet Pi of the WCB to send through (default $HFBENCH_HOST; resolved once, IPv4)")
     net.add_argument("--host-ip", help="its IPv4 address: skips the name lookup")
+    net.add_argument("--port", type=check_port, default=wcb_port(),
+                     help="the WCB's port on the Pi (default $HFPORT, else /dev/ttyUSB0)")
     logp = argparse.ArgumentParser(add_help=False)
     logp.add_argument("--log", default=DEFAULT_LOG, help="the meshlog.py log (default $HFLOG or /tmp/hf_mesh.log)")
 
@@ -755,7 +773,7 @@ def main(argv=None):
         print("no host: pass --host <DroidNet Pi> (or --host-ip A.B.C.D), or set HFBENCH_HOST")
         return 1
     try:
-        send = wcb_sender(args.host, args.host_ip)
+        send = wcb_sender(args.host, args.host_ip, port=args.port)
     except OSError as e:
         print(f"cannot resolve {args.host}: {e} (pass --host-ip)")
         return 1

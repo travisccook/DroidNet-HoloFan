@@ -4,6 +4,7 @@ run/query against a temp log file, fake senders only (any real network call
 fails the test). Run:
     python3 -B -m unittest discover -s tools/bench -p 'test_hfbench.py'
 """
+import argparse
 import contextlib
 import io
 import json
@@ -30,6 +31,10 @@ class Base(unittest.TestCase):
             p = mock.patch(target, side_effect=no_network)
             p.start()
             self.addCleanup(p.stop)
+        env = mock.patch.dict(os.environ)             # a port exported in the shell changes no test
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("HFPORT", None)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.log = os.path.join(self.tmp.name, "mesh.log")
@@ -100,6 +105,38 @@ class CommandTest(Base):
         with mock.patch("urllib.request.urlopen", urlopen):
             send = hfbench.wcb_sender("droidnet.local", "192.0.2.9")   # getaddrinfo is still the failing guard
             self.assertIn("no route", send(";wHoloFan,#HLFQ"))
+
+
+class PortTest(Base):
+    def test_default_port_and_hfport(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("HFPORT", None)
+            self.assertEqual(hfbench.wcb_port(), "/dev/ttyUSB0")
+            os.environ["HFPORT"] = ""
+            self.assertEqual(hfbench.wcb_port(), "/dev/ttyUSB0")
+            os.environ["HFPORT"] = "/dev/ttyACM0"
+            self.assertEqual(hfbench.wcb_port(), "/dev/ttyACM0")
+
+    def test_check_port(self):
+        for good in ("/dev/ttyUSB0", "/dev/ttyACM1",
+                     "/dev/serial/by-id/usb-1a86_USB_Single_Serial_5A7B000000-if00",
+                     "/dev/serial/by-path/platform-3f980000.usb-usb-0:1.2:1.0-port0"):
+            self.assertEqual(hfbench.check_port(good), good)
+        for bad in ("", "ttyUSB0", "/dev/", "/tmp/x", "/dev/tty USB0", "/dev/ttyUSB0&baud=9600", "/dev/ttyUSB0\n"):
+            with self.assertRaises(argparse.ArgumentTypeError, msg=repr(bad)):
+                hfbench.check_port(bad)
+
+    def test_sender_posts_the_port(self):
+        posted = []
+
+        def urlopen(req, timeout):
+            posted.append(json.loads(req.data))
+            return io.BytesIO(b'{"success": true}')
+
+        with mock.patch("urllib.request.urlopen", urlopen):
+            send = hfbench.wcb_sender("HOST.local", "192.0.2.9", port="/dev/ttyACM0")
+            self.assertIs(send(";wHoloFan,#HLFS"), True)
+        self.assertEqual(posted, [{"port": "/dev/ttyACM0", "command": ";wHoloFan,#HLFS", "expect_reply": False}])
 
 
 class ParseTest(Base):
@@ -416,7 +453,7 @@ class MarkAndMainTest(Base):
     def fake_factory(self):
         made = []
 
-        def factory(host, host_ip=None):
+        def factory(host, host_ip=None, port=None):
             sent = []
 
             def send(c):
@@ -424,7 +461,9 @@ class MarkAndMainTest(Base):
                 return True
             send.ip = host_ip or "192.0.2.2"
             made.append((host, host_ip, sent))
+            factory.ports.append(port)
             return send
+        factory.ports = []
         return made, factory
 
     def call_main(self, argv):
@@ -477,6 +516,26 @@ class MarkAndMainTest(Base):
         self.assertEqual(rc, 0)
         self.assertIn("== totals ==", text)
         self.assertIn("#HLFY tests: 3", text)
+
+    def test_main_port_from_default_hfport_and_option(self):
+        made, factory = self.fake_factory()
+        argv = ["send", "#HLFS", "--gap", "0", "--host-ip", "192.0.2.2"]
+        with mock.patch.object(hfbench, "wcb_sender", factory), mock.patch.dict(os.environ):
+            os.environ.pop("HFPORT", None)
+            self.call_main(argv)
+            os.environ["HFPORT"] = "/dev/ttyACM0"
+            self.call_main(argv)
+            self.call_main(argv + ["--port", "/dev/ttyUSB1"])
+        self.assertEqual(factory.ports, ["/dev/ttyUSB0", "/dev/ttyACM0", "/dev/ttyUSB1"])
+
+    def test_main_refuses_a_bad_port_before_sending(self):
+        made, factory = self.fake_factory()
+        with mock.patch.object(hfbench, "wcb_sender", factory), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                hfbench.main(["send", "#HLFS", "--host-ip", "192.0.2.2", "--port", "ttyUSB0"])
+            with mock.patch.dict(os.environ, {"HFPORT": "ttyUSB0"}), self.assertRaises(SystemExit):
+                hfbench.main(["send", "#HLFS", "--host-ip", "192.0.2.2"])   # argparse checks a string default too
+        self.assertEqual(made, [])
 
 
 if __name__ == "__main__":
