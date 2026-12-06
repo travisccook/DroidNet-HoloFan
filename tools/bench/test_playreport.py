@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Tests for playreport.py: PlayInfo readings, the MCU lines, the restarts
 with the command and the MCU lines beside each, segments and per-clip figures,
-from meshlog text only (any real network call fails the test). Run:
+the ask and answer counts, gaps, poll windows, command reply times, the report
+and main, from meshlog text only (any real network call fails the test). Run:
     python3 -B -m unittest discover -s tools/bench -p 'test_playreport.py'
 """
+import contextlib
+import io
 import os
 import sys
 import tempfile
@@ -184,6 +187,126 @@ class RestartTest(Base):
                          ("39.000", 0))))
         self.assertEqual([round(p, 2) for p in playreport.clip_stats(rd, rs)["07-Rings.bin"]["plays"]], [14.5, 14.5])
         self.assertEqual(sum(r.reading.t - r.prev.t <= playreport.DETECT_S for r in rs), 0)
+
+
+class CountTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.e, self.rd, self.rs, _ = analysed(LOG)
+
+    def test_answer_kinds_and_counts(self):
+        k = playreport.answer_kind
+        self.assertEqual(k('[TERM:16][mcu] 30 bytes: PlayInfo "04-Beeps.bin" playing 1 5|'), "playinfo")
+        self.assertEqual([k("[TERM:16][mcu] 0 bytes: <no reply>"), k("[TERM:16][mcu] refused over the mesh: v"),
+                          k("[TERM:16][mcu] busy")], ["other", "other", "busy"])
+        for t in ("[TERM:16][mcu] mculog:play file.", "[TERM:16][fan] busy: command dropped (1 total)",
+                  "[TERM:15][mcu] busy"):
+            self.assertIsNone(k(t), t)
+        self.assertEqual(playreport.ask_counts(self.e), {"asks": 12, "raw": 12, "playinfo": 10, "busy": 1,
+                                                         "other": 0, "none": 1, "fan_busy": 1})
+
+    def test_windows(self):
+        clock = hfbench.fmt_clock
+        self.assertEqual([(clock(a), clock(b), label) for a, b, label in playreport.windows(self.e)],
+                         [("19:00:00.1", "19:00:06.6", "2 Hz 6 s")])
+        head = hfbench.parse_log(LOG.splitlines()[:5])
+        self.assertEqual([(clock(a), clock(b)) for a, b, _ in playreport.windows(head)],
+                         [("19:00:00.1", "19:00:00.6")])
+
+    def test_gaps(self):
+        clock = hfbench.fmt_clock
+        self.assertEqual([(clock(g.t), clock(g.end), g.asks, g.trailing) for g in playreport.gaps(self.e, self.rd)],
+                         [("19:00:01.4", "19:00:02.9", 3, False)])
+        e, rd, _, _ = analysed(LOG + "19:00:06.700 sent ;wHoloFan,#HLFXget_playinfo\n"
+                                     "19:00:07.200 sent ;wHoloFan,#HLFXget_playinfo\n")
+        g = playreport.gaps(e, rd)[-1]
+        self.assertEqual((clock(g.t), clock(g.end), g.asks, g.trailing), ("19:00:05.9", "19:00:07.2", 2, True))
+
+    def test_command_times(self):
+        (c,) = playreport.command_times(self.e, self.rs)
+        self.assertEqual((c.payload, c.group, round(c.mcu_s, 2), round(c.change_s, 2)), ("#HLFT07", "#HLFT", 1.05, 0.9))
+        e = hfbench.parse_log("""\
+10:00:00.000 sent ;wHoloFan,#HLFXt 07-Rings.bin
+10:00:00.200 rece [TERM:16][mcu] 31 bytes: PlayInfo "04-Beeps.bin" playing 1 5|
+10:00:00.450 rece [TERM:16][mcu] 18 bytes: mculog:play file.|
+10:00:01.000 sent ;wHoloFan,#HLFLO
+10:00:02.000 sent ;wHoloFan,#HLFT04
+10:00:03.100 rece [TERM:16][mcu] mculog:play file.
+10:00:04.000 sent ;wHoloFan,#HLFT07
+10:00:09.500 rece [TERM:16][mcu] mculog:play file.
+""".splitlines())
+        self.assertEqual([(c.group, None if c.mcu_s is None else round(c.mcu_s, 2))
+                          for c in playreport.command_times(e, [])],
+                         [("#HLFXt", 0.45), ("#HLFLO", None), ("#HLFT", 1.1), ("#HLFT", None)])
+        self.assertEqual((playreport.p95([0.1, 0.2, 0.3, 0.4, 1.0]), playreport.p95([1.05]), playreport.p95([])),
+                         (1.0, 1.05, None))
+
+
+class ReportTest(Base):
+    def test_report(self):
+        text = "\n".join(playreport.report(LOG.splitlines()))
+        for want in (
+            "19:00:00.1-19:00:06.6  2 Hz 6 s: asks 12, PlayInfo 10, [mcu] busy 1, other answers 0, no answer 1, "
+            "[fan] busy 1, restarts 3",
+            "19:00:00.4-19:00:00.9  04-Beeps.bin  playing  prog 3-4 of 5  (2 replies)",
+            "19:00:05.4-19:00:05.9  07-Rings.bin  playing  prog 0-1 of 15  (2 replies)",
+            "19:00:01.4  restart  04-Beeps.bin 4/5 -> 0/5  seen within 0.50 s  own  MCU: mculog:play file. (+0.01 s)",
+            "19:00:03.9  move  04-Beeps.bin 1/5 -> 07-Rings.bin 0/15  seen within 0.50 s  after #HLFT07  "
+            "MCU: mculog:play file. (+0.15 s)",
+            "19:00:05.4  restart  07-Rings.bin 1/15 -> 0/15  seen within 0.50 s  own  MCU: none",
+            "restarts 3: own 2 (with an MCU line beside: 1), after a command 1; seen within 0.6 s: 3 of 3",
+            'MCU texts beside own restarts: "mculog:play file." x1',
+            "19:00:04.9  odd text  (in a PlayInfo reply)",
+            "order played: 04-Beeps.bin, 07-Rings.bin",
+            "04-Beeps.bin: totals 5; states playing; prog after a restart 0; prog steps 1; prog per s 1.25; "
+            "loop-one plays -",
+            "19:00:01.4-19:00:02.9  1.50 s, 3 asks",
+            "#HLFT: 1 sent; [mcu] line 1 (median 1.05 s, p95 1.05 s); PlayInfo change 1 (median 0.90 s, p95 0.90 s)",
+            "asks: 12 PlayInfo asks, 12 raw lines; answers: PlayInfo 10, [mcu] busy 1, other 0; no answer 1; "
+            "[fan] busy 1",
+        ):
+            self.assertIn(want, text)
+        self.assertNotIn("meshlog outages", text)
+
+    def test_a_group_with_two_payloads_gets_a_row_each(self):
+        text = "\n".join(playreport.report([
+            "10:00:00.000 sent ;wHoloFan,#HLFT04",
+            "10:00:00.400 rece [TERM:16][mcu] mculog:play file.",
+            "10:00:05.000 sent ;wHoloFan,#HLFT07",
+            "10:00:05.600 rece [TERM:16][mcu] mculog:play file.",
+        ]))
+        self.assertIn("#HLFT: 2 sent; [mcu] line 2 (median 0.50 s, p95 0.60 s); PlayInfo change 0", text)
+        self.assertIn("  #HLFT04: 1 sent; [mcu] line 1 (median 0.40 s, p95 0.40 s); PlayInfo change 0", text)
+        self.assertIn("  #HLFT07: 1 sent; [mcu] line 1 (median 0.60 s, p95 0.60 s); PlayInfo change 0", text)
+        self.assertNotIn("  #HLFT07:", "\n".join(playreport.report(LOG.splitlines())))
+
+    def test_since_and_until(self):
+        text = "\n".join(playreport.report(LOG.splitlines(), since=hfbench.parse_clock("19:00:03")))
+        self.assertIn("== playpoll windows ==\nnone", text)
+        self.assertIn("restarts 2:", text)
+        self.assertNotIn("19:00:01.4", text)
+        text = "\n".join(playreport.report(LOG.splitlines(), until=hfbench.parse_clock("19:00:02")))
+        self.assertIn("restarts 1:", text)
+
+    def test_a_meshlog_outage_is_named(self):
+        text = "\n".join(playreport.report(
+            (LOG + "19:00:03.500 # ws error TimeoutError('timed out')\n19:00:03.700 # connected\n").splitlines()))
+        self.assertIn("restarts 3 (meshlog outage inside)", text)
+        self.assertIn("meshlog outages (lines in these spans are missing):\n  19:00:03.5 - 19:00:03.5  (1 ws errors)",
+                      text)
+
+    def test_main(self):
+        path = os.path.join(self.tmp, "mesh.log")
+        with open(path, "w") as f:
+            f.write(LOG)
+        for argv, rc_want, text_want in (([path], 0, "== restarts =="),
+                                         ([os.path.join(self.tmp, "nope")], 1, "error:"),
+                                         ([path, "--since", "25:00"], 1, "error:")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                rc = playreport.main(argv)
+            self.assertEqual(rc, rc_want, argv)
+            self.assertIn(text_want, out.getvalue())
 
 
 if __name__ == "__main__":
