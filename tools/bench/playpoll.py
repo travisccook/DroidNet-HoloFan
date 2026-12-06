@@ -25,8 +25,8 @@ The end mark comes 1 s after the last ask, so the last answers land inside
 the run. The fan's answers go to the meshlog: playreport.py reads them there,
 this script does not.
 
-Exit status: 0 every ask sent, 1 a failed send, a Ctrl-C or a setup error,
-2 a bad argument (nothing sent).
+Exit status: 0 no failed send and no Ctrl-C (skipped slots still give 0),
+1 a failed send, a Ctrl-C or a setup error, 2 a bad argument (nothing sent).
 """
 import argparse
 import ipaddress
@@ -88,15 +88,17 @@ def end_label(counts: Counts) -> str:
 
 def poll(send, rate, seconds, now=time.monotonic, sleep=time.sleep, out=print) -> Counts:
     """Send ASK in slot k, due at t0 + k / rate, for every k / rate < seconds.
-    A send starts at max(its due time, the last start + 1 / rate, now); a slot
-    that would start at or after the next one's due time is skipped. send(cmd)
-    returns True or what went wrong; only failures are printed. Ctrl-C ends
-    the loop and returns the counts so far."""
+    A send starts at max(its due time, the last start + 1 / rate, now), where
+    the last start is that same planned time, not the moment sleep returned,
+    so sleep waking a few ms late never builds up; a slot that would start at
+    or after the next one's due time is skipped. send(cmd) returns True or
+    what went wrong; only failures are printed. Ctrl-C ends the loop and
+    returns the counts so far."""
     period = 1.0 / rate
     sent = failed = skipped = 0
     interrupted = False
     t0 = now()
-    last = float("-inf")                     # when the last send started
+    last = float("-inf")                     # when the last send was due to start
     k = 0
     try:
         while k / rate < seconds:
@@ -107,7 +109,7 @@ def poll(send, rate, seconds, now=time.monotonic, sleep=time.sleep, out=print) -
                 wait = start - now()
                 if wait > 0:
                     sleep(wait)
-                last = now()
+                last = start                 # not now(): a late wake from sleep must not move the grid
                 ok = send(ASK)
                 sent += 1
                 if ok is not True:
@@ -136,7 +138,7 @@ def main(argv=None, sleep=time.sleep) -> int:
     name, ip = target(args.host)
     try:
         send = hfbench.wcb_sender(name, ip, port=args.port)
-    except OSError as e:
+    except (OSError, UnicodeError) as e:     # UnicodeError: a malformed name ('HOST.' -> 'HOST..local')
         print(f"cannot resolve {name}: {e}")
         return 1
     if ip is None:

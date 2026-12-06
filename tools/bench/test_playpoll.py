@@ -17,6 +17,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hfbench  # noqa: E402
 import playpoll  # noqa: E402
 
+REAL_WCB_SENDER = hfbench.wcb_sender
+
 
 def no_network(*a, **k):
     raise AssertionError("a test tried to use the network")
@@ -97,6 +99,25 @@ class PollTest(Base):
     def test_only_failures_are_printed(self):
         _, _, out = self.poll(2, 2)
         self.assertEqual(out, [])
+
+    def test_a_late_wake_from_sleep_does_not_move_the_grid(self):
+        # time.sleep wakes a few ms late. That must not carry into the later
+        # slots: the sends would drift off the grid and count skips that
+        # DroidNet never caused (the runbook's 4 Hz phase, 30 ms sends).
+        clock, starts, late = Clock(), [], 0.006
+
+        def sleep(s):
+            clock.t += max(0.0, s) + late
+
+        def send(cmd):
+            starts.append(clock.t)
+            clock.t += 0.030
+            return True
+
+        counts = playpoll.poll(send, 4, 180, now=clock.now, sleep=sleep, out=lambda line: None)
+        self.assertEqual(counts, playpoll.Counts(720, 0, 0, False))
+        for k, start in enumerate(starts):
+            self.assertTrue(k / 4 - 1e-9 <= start <= k / 4 + late + 1e-9, (k, start))
 
 
 class ValuesTest(Base):
@@ -220,6 +241,23 @@ class MainTest(Base):
             rc, out = self.call(["HOST", "4", "0.25", "--log", self.log])
         self.assertEqual(rc, 1)
         self.assertIn("cannot resolve HOST.local", out)
+        with open(self.log) as f:
+            self.assertEqual(f.read(), "")
+
+    def test_a_malformed_name_cannot_resolve_either(self):
+        # 'HOST.' becomes 'HOST..local'. getaddrinfo refuses that in its IDNA
+        # step with a UnicodeError (a ValueError), not an OSError.
+        asked = []
+
+        def getaddrinfo(host, *a, **k):
+            asked.append(host)
+            return host.encode("idna")               # raises for the empty label
+
+        with mock.patch.object(hfbench, "wcb_sender", REAL_WCB_SENDER), mock.patch("socket.getaddrinfo", getaddrinfo):
+            rc, out = self.call(["HOST.", "4", "0.25", "--log", self.log])
+        self.assertEqual(asked, ["HOST..local"])
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot resolve HOST..local", out)
         with open(self.log) as f:
             self.assertEqual(f.read(), "")
 
