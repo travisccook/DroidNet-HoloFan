@@ -103,7 +103,7 @@ class RestartTest(Base):
     def test_readings_and_mcu_lines(self):
         self.assertEqual(len(self.rd), 10)
         self.assertEqual(self.rd[0][1:], ("04-Beeps.bin", "playing", 3, 5))
-        self.assertEqual([(hfbench.fmt_clock(l.t, 2), l.text, l.in_reply) for l in playreport.mcu_lines(self.e)],
+        self.assertEqual([(hfbench.fmt_clock(m.t, 2), m.text, m.in_reply) for m in playreport.mcu_lines(self.e)],
                          [("19:00:01.41", "mculog:play file.", False), ("19:00:04.05", "mculog:play file.", False),
                           ("19:00:04.90", "odd text", True)])
 
@@ -118,18 +118,18 @@ class RestartTest(Base):
             '10:00:00.600 rece [TERM:16][mcu] 40 bytes: PlayInfo "07-Rings.bin" playing 1 15|mculog:play file.||',
             "10:00:00.700 rece [TERM:16][mcu] 29 bytes: setting on one 2 3 164 F-S12|stray|",
         ])
-        self.assertEqual([(l.text, l.in_reply) for l in playreport.mcu_lines(e)],
+        self.assertEqual([(m.text, m.in_reply) for m in playreport.mcu_lines(e)],
                          [("UNPROMPTED: clip 04-Beeps.bin->07-Rings.bin", False)])
 
     def test_restarts(self):
         got = [(hfbench.fmt_clock(r.reading.t), r.kind, r.prev.name, r.prev.prog, r.reading.name, r.reading.prog,
-                round(r.reading.t - r.prev.t, 2), r.cause, [l.text for l in r.mcu]) for r in self.rs]
+                round(r.reading.t - r.prev.t, 2), r.cause, [m.text for m in r.mcu]) for r in self.rs]
         self.assertEqual(got, [
             ("19:00:01.4", "restart", "04-Beeps.bin", 4, "04-Beeps.bin", 0, 0.5, None, ["mculog:play file."]),
             ("19:00:03.9", "move", "04-Beeps.bin", 1, "07-Rings.bin", 0, 0.5, "#HLFT07", ["mculog:play file."]),
             ("19:00:05.4", "restart", "07-Rings.bin", 1, "07-Rings.bin", 0, 0.5, None, []),
         ])
-        self.assertEqual([(l.text, l.in_reply) for l in self.loose], [("odd text", True)])
+        self.assertEqual([(m.text, m.in_reply) for m in self.loose], [("odd text", True)])
 
     def test_a_command_is_credited_with_one_restart_and_a_query_with_none(self):
         e, _, rs, _ = analysed("""\
@@ -154,7 +154,7 @@ class RestartTest(Base):
         _, _, rs, loose = analysed('10:00:00.000 rece [TERM:16][mcu] 30 bytes: PlayInfo "04-Beeps.bin" playing 4 5|\n'
                                    '10:00:00.500 rece [TERM:16][mcu] 30 bytes: PlayInfo "04-Beeps.bin" playing 0 5|\n'
                                    '10:00:00.900 rece [TERM:16][mcu] mculog:play file.\n')
-        self.assertEqual([[l.text for l in r.mcu] for r in rs], [["mculog:play file."]])
+        self.assertEqual([[m.text for m in r.mcu] for r in rs], [["mculog:play file."]])
         self.assertEqual(loose, [])
 
     def test_the_window_ends_hold_at_clock_times_float_sums_miss(self):
@@ -196,6 +196,21 @@ class RestartTest(Base):
         self.assertEqual(s["04-Beeps.bin"], {"totals": [5], "states": ["playing"], "after_restart": [0],
                                              "steps": [1], "prog_per_s": 1.25, "plays": []})
         self.assertEqual((s["07-Rings.bin"]["prog_per_s"], s["07-Rings.bin"]["after_restart"]), (1.5, [0]))
+
+    def test_a_segment_ends_at_a_change_of_state(self):
+        _, rd, rs, _ = analysed("".join(
+            f'10:00:0{t} rece [TERM:16][mcu] 30 bytes: PlayInfo "04-Beeps.bin" {state} {p} 5|\n'
+            for t, state, p in ((0, "playing", 2), (1, "paused", 2), (2, "paused", 2), (3, "playing", 3))))
+        self.assertEqual(rs, [])
+        self.assertEqual([[r.state for r in s] for s in playreport.segments(rd, rs)],
+                         [["playing"], ["paused", "paused"], ["playing"]])
+
+    def test_an_answer_meshlog_logged_raw_still_counts(self):
+        # meshlog writes 'raw <message>' for a message that is not JSON
+        e, rd, _, _ = analysed('10:00:00.000 sent ;wHoloFan,#HLFXget_playinfo\n'
+                               '10:00:00.300 raw [TERM:16][mcu] 30 bytes: PlayInfo "04-Beeps.bin" playing 1 5|\n')
+        self.assertEqual([r[1:] for r in rd], [("04-Beeps.bin", "playing", 1, 5)])
+        self.assertEqual((playreport.ask_counts(e)["playinfo"], playreport.ask_counts(e)["none"]), (1, 0))
 
     def test_loop_one_plays_and_slow_detection(self):
         _, rd, rs, _ = analysed("".join(
@@ -342,6 +357,14 @@ class ReportTest(Base):
         ):
             self.assertIn(want, text)
         self.assertNotIn("meshlog outages", text)
+
+    def test_an_empty_log(self):
+        text = "\n".join(playreport.report([]))
+        for title in ("playpoll windows", "PlayInfo timeline", "restarts", "MCU lines not beside a restart", "clips",
+                      "gaps in the replies", "command to [mcu] reply"):
+            self.assertIn(f"== {title} ==\nnone", text)
+        self.assertTrue(text.endswith("== totals ==\nasks: 0 PlayInfo asks, 0 raw lines; answers: PlayInfo 0, "
+                                      "[mcu] busy 0, other 0; no answer 0; [fan] busy 0"), text)
 
     def test_a_group_with_two_payloads_gets_a_row_each(self):
         text = "\n".join(playreport.report([

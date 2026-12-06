@@ -24,7 +24,7 @@ delimiter '^', CR, LF or another control character
 the defaults is not covered). --until / --fail / --expect are
 matched against received lines and MARKs, never against the WCB's echo of what
 was sent. Exit status: 0 done / matched, 1 send or setup error, 2 timeout or no
-match, 3 a --fail line (default: 'refused') came first.
+match, or a bad argument, 3 a --fail line (default: 'refused') came first.
 """
 import argparse
 import json
@@ -58,8 +58,9 @@ def check_port(text):
     default with it, so a mistyped $HFPORT is refused before anything is sent)."""
     if re.fullmatch(r"/dev/[A-Za-z0-9._:+/-]+", text):
         return text
-    raise argparse.ArgumentTypeError(
-        f"port {text!r}: want the WCB's device path on the Pi, e.g. /dev/ttyUSB0 (GET /api/wcb/listeners lists it)")
+    raise argparse.ArgumentTypeError(               # argparse names only --port, even for $HFPORT's
+        f"port {text!r} (from --port or $HFPORT): want the WCB's device path on the Pi, e.g. /dev/ttyUSB0 "
+        "(GET /api/wcb/listeners lists it)")
 
 
 def wcb_sender(host, host_ip=None, timeout=10.0, port=PORT):

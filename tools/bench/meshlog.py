@@ -74,7 +74,7 @@ def main(argv=None) -> int:
     try:
         import websockets
     except ImportError:
-        print("meshlog.py needs the websockets package (the DroidNet venv's python has it)", file=sys.stderr)
+        print("meshlog.py needs the websockets package: pip install websockets", file=sys.stderr)
         return 1
     asyncio.run(follow(ws_url(args.host, args.port), args.logfile, websockets))
     return 0

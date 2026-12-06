@@ -292,14 +292,18 @@ class MainTest(Base):
         rc, out = self.call(["HOST", "2", "10", "--log", os.path.join(self.tmp, "nope")])
         self.assertEqual(rc, 1)
         self.assertIn("meshlog.py", out)
+        self.assertIn("pip install websockets", out)
         self.assertEqual(self.made, [])
         with open(self.log) as f:
             self.assertEqual(f.read(), "")
 
     def test_a_mistyped_hfport_is_refused_too(self):
         os.environ["HFPORT"] = "ttyUSB0"
-        with self.assertRaises(SystemExit):
-            self.call(["HOST", "2", "10", "--log", self.log])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            playpoll.main(["HOST", "2", "10", "--log", self.log])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("port 'ttyUSB0' (from --port or $HFPORT)", err.getvalue())
         self.assertEqual(self.made, [])
 
     def test_an_address_skips_the_lookup_and_a_name_shows_it(self):

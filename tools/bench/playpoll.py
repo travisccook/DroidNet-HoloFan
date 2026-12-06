@@ -173,7 +173,8 @@ def main(argv=None, sleep=time.sleep) -> int:
     args = p.parse_args(argv)
 
     if not os.path.exists(args.log):
-        print(f"no log {args.log}: start it first: python3 tools/bench/meshlog.py HOST {args.log} &")
+        print(f"no log {args.log}: start it first: python3 tools/bench/meshlog.py HOST {args.log} & "
+              "(meshlog.py needs websockets: pip install websockets)")
         return 1
     name, ip = target(args.host)
     try:

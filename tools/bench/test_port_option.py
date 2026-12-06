@@ -16,12 +16,6 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hfbench  # noqa: E402
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-for _n in ("meshlog", "send"):
-    with open(os.path.join(HERE, _n + ".py"), encoding="utf-8") as _f:
-        if "def main(" not in _f.read():
-            raise ImportError(f"{_n}.py still runs on import: not importing it")
-
 import meshlog  # noqa: E402
 import send  # noqa: E402
 
@@ -77,7 +71,17 @@ class MeshlogTest(Base):
             path, err = os.path.join(d, "mesh.log"), io.StringIO()
             with mock.patch.dict(sys.modules, {"websockets": None}), contextlib.redirect_stderr(err):
                 self.assertEqual(meshlog.main(["HOST", path]), 1)
-            self.assertIn("websockets", err.getvalue())
+            self.assertIn("pip install websockets", err.getvalue())
+            self.assertFalse(os.path.exists(path))
+
+    def test_a_mistyped_hfport_is_refused(self):
+        os.environ["HFPORT"] = "ttyUSB0"
+        with tempfile.TemporaryDirectory() as d:
+            path, err = os.path.join(d, "mesh.log"), io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+                meshlog.main(["HOST", path])
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn("(from --port or $HFPORT)", err.getvalue())
             self.assertFalse(os.path.exists(path))
 
     def test_write_line(self):
@@ -186,6 +190,15 @@ class SendTest(Base):
     def test_a_bad_port_is_refused_before_sending(self):
         with self.assertRaises(SystemExit):
             self.run_send(["HOST", "#HLFS", "--port", "ttyUSB0"], no_network)
+
+    def test_a_mistyped_hfport_is_refused_before_sending(self):
+        os.environ["HFPORT"] = "ttyUSB0"
+        err = io.StringIO()
+        with mock.patch("urllib.request.urlopen", no_network), contextlib.redirect_stderr(err), \
+                self.assertRaises(SystemExit) as cm:
+            send.main(["HOST", "#HLFS"], sleep=lambda s: None)
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("(from --port or $HFPORT)", err.getvalue())
 
 
 if __name__ == "__main__":

@@ -125,6 +125,8 @@ class PortTest(Base):
         for bad in ("", "ttyUSB0", "/dev/", "/tmp/x", "/dev/tty USB0", "/dev/ttyUSB0&baud=9600", "/dev/ttyUSB0\n"):
             with self.assertRaises(argparse.ArgumentTypeError, msg=repr(bad)):
                 hfbench.check_port(bad)
+        with self.assertRaisesRegex(argparse.ArgumentTypeError, r"^port 'ttyUSB0' \(from --port or \$HFPORT\): "):
+            hfbench.check_port("ttyUSB0")             # the user may have typed no --port at all
 
     def test_sender_posts_the_port(self):
         posted = []
