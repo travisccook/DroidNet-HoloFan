@@ -71,6 +71,23 @@ LOG = """\
 """
 
 
+KILLED = """\
+10:00:00.000 # MARK playpoll start 2 Hz 120 s
+10:00:00.000 sent ;wHoloFan,#HLFXget_playinfo
+10:00:00.300 rece [TERM:16][mcu] 30 bytes: PlayInfo "04-Beeps.bin" playing 1 5|
+10:00:00.500 sent ;wHoloFan,#HLFXget_playinfo
+10:00:00.800 rece [TERM:16][mcu] 30 bytes: PlayInfo "04-Beeps.bin" playing 2 5|
+10:00:01.000 sent ;wHoloFan,#HLFXget_playinfo
+10:00:01.300 rece [TERM:16][mcu] 30 bytes: PlayInfo "04-Beeps.bin" playing 3 5|
+10:00:05.000 # MARK playpoll start 2 Hz 120 s
+10:00:05.000 sent ;wHoloFan,#HLFXget_playinfo
+10:00:05.300 rece [TERM:16][mcu] 31 bytes: PlayInfo "07-Rings.bin" playing 0 15|
+10:00:05.500 sent ;wHoloFan,#HLFXget_playinfo
+10:00:05.800 rece [TERM:16][mcu] busy
+10:00:06.500 # MARK playpoll end sent=2 failed=0
+"""
+
+
 def analysed(text):
     e = hfbench.parse_log(text.splitlines())
     rd = playreport.readings(e)
@@ -210,8 +227,22 @@ class CountTest(Base):
         self.assertEqual([(clock(a), clock(b), label) for a, b, label in playreport.windows(self.e)],
                          [("19:00:00.1", "19:00:06.6", "2 Hz 6 s")])
         head = hfbench.parse_log(LOG.splitlines()[:5])
-        self.assertEqual([(clock(a), clock(b)) for a, b, _ in playreport.windows(head)],
-                         [("19:00:00.1", "19:00:00.6")])
+        self.assertEqual([(clock(a), clock(b), label) for a, b, label in playreport.windows(head)],
+                         [("19:00:00.1", "19:00:00.6", "2 Hz 6 s (no end mark)")])
+
+    def test_a_run_with_no_end_mark_stops_at_the_next_start(self):
+        # SIGKILL (or a playpoll from before the signal handlers) leaves no end
+        # mark: the next run's asks and answers must not be added to it.
+        e = hfbench.parse_log(KILLED.splitlines())
+        clock = hfbench.fmt_clock
+        self.assertEqual([(clock(a), clock(b), label) for a, b, label in playreport.windows(e)],
+                         [("10:00:00.0", "10:00:01.3", "2 Hz 120 s (no end mark)"),
+                          ("10:00:05.0", "10:00:06.5", "2 Hz 120 s")])
+        text = "\n".join(playreport.report(KILLED.splitlines()))
+        self.assertIn("10:00:00.0-10:00:01.3  2 Hz 120 s (no end mark): asks 3, PlayInfo 3, [mcu] busy 0, "
+                      "other answers 0, no answer 0, [fan] busy 0, restarts 0", text)
+        self.assertIn("10:00:05.0-10:00:06.5  2 Hz 120 s: asks 2, PlayInfo 1, [mcu] busy 1, other answers 0, "
+                      "no answer 0, [fan] busy 0, restarts 1", text)
 
     def test_gaps(self):
         clock = hfbench.fmt_clock
@@ -289,11 +320,44 @@ class ReportTest(Base):
         self.assertIn("restarts 1:", text)
 
     def test_a_meshlog_outage_is_named(self):
+        # lines are missing until meshlog is back: the span runs to '# connected'
         text = "\n".join(playreport.report(
             (LOG + "19:00:03.500 # ws error TimeoutError('timed out')\n19:00:03.700 # connected\n").splitlines()))
         self.assertIn("restarts 3 (meshlog outage inside)", text)
-        self.assertIn("meshlog outages (lines in these spans are missing):\n  19:00:03.5 - 19:00:03.5  (1 ws errors)",
+        self.assertIn("meshlog outages (lines in these spans are missing):\n  19:00:03.5 - 19:00:03.7  (1 ws errors)",
                       text)
+
+    def test_a_run_that_starts_before_meshlog_is_back_is_marked(self):
+        text = "\n".join(playreport.report(
+            ("18:59:59.000 # ws error TimeoutError('timed out')\n"
+             + LOG.replace("19:00:00.000 # connected", "19:00:00.200 # connected")).splitlines()))
+        self.assertIn("restarts 3 (meshlog outage inside)", text)
+        self.assertIn("  18:59:59.0 - 19:00:00.2  (1 ws errors)", text)
+
+    def test_an_outage_meshlog_never_came_back_from_ends_at_its_last_error(self):
+        text = "\n".join(playreport.report(
+            (LOG + "19:00:07.000 # ws error OSError('down')\n19:00:09.000 # ws error OSError('down')\n").splitlines()))
+        self.assertIn("  19:00:07.0 - 19:00:09.0  (2 ws errors)", text)
+
+    def test_since_and_until_across_midnight(self):
+        lines = [f'{t} rece [TERM:16][mcu] 30 bytes: PlayInfo "04-Beeps.bin" playing {p} 5|'
+                 for t, p in (("23:59:50.000", 4), ("23:59:55.000", 0), ("23:59:59.800", 4), ("00:00:00.300", 0),
+                              ("00:00:10.000", 4))]
+        self.assertIn("restarts 2:", "\n".join(playreport.report(lines)))
+        text = "\n".join(playreport.report(lines, since=hfbench.parse_clock("23:59:58"),
+                                           until=hfbench.parse_clock("00:00:05")))
+        self.assertIn("restarts 1:", text)
+        self.assertIn("00:00:00.3  restart", text)
+        self.assertNotIn("23:59:55", text)
+
+    def test_main_lets_a_fault_in_the_report_raise(self):
+        # only a bad time or file is 'error: ...'; a fault in the analysis keeps its traceback
+        path = os.path.join(self.tmp, "mesh.log")
+        with open(path, "w") as f:
+            f.write(LOG)
+        with mock.patch.object(playreport, "report", side_effect=ValueError("a fault")), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ValueError):
+            playreport.main([path])
 
     def test_main(self):
         path = os.path.join(self.tmp, "mesh.log")

@@ -17,14 +17,17 @@ are the '[TERM:16][mcu]' lines that are not an answer to a raw line and not a
 'vt:' trace, plus any stray part of a PlayInfo answer.
 
 The report, in this order: the playpoll windows (each 'playpoll start' mark to
-the next 'playpoll end' mark) with their counts; the PlayInfo timeline; the
+the next 'playpoll end' mark, or to the last line before the next start mark
+when a run has no end mark) with their counts; the PlayInfo timeline; the
 restarts with the command and the MCU lines beside each; the MCU lines beside
 no restart; per clip figures; the gaps in the replies; the time from each
 command to its '[mcu]' reply and to the PlayInfo change; the totals, with any
 meshlog outage. An ask is never paired with an answer, because one lost answer
 would shift every pairing after it: 'no answer' is the raw lines sent less the
 answers seen, and a gap is two or more asks between neighbouring PlayInfo
-answers. --since and --until keep the entries whose time of day is inside them.
+answers. A meshlog outage runs from its first '# ws error' to the '# connected'
+that ends it. --since and --until keep the entries whose time of day is inside
+them; a --since later than the --until is a span across midnight.
 Exit status: 0 printed, 1 an unreadable file or a bad time.
 
 Constants:
@@ -72,6 +75,7 @@ RAW_T_RE = re.compile(r"#HLFX ?t ")
 START_RE = re.compile(r"MARK playpoll start(?: (.*))?")
 END_RE = re.compile(r"MARK playpoll end(?: .*)?")
 
+Outage = namedtuple("Outage", "t end n")
 Reading = namedtuple("Reading", "t name state prog total")
 McuLine = namedtuple("McuLine", "t text in_reply")
 Restart = namedtuple("Restart", "reading prev kind cause cause_t mcu")
@@ -276,14 +280,38 @@ def gaps(entries, rd: List[Reading]) -> List[Gap]:
 
 def windows(entries) -> List[Tuple[float, float, str]]:
     """(start, end, label) from each '# MARK playpoll start <label>' to the
-    next '# MARK playpoll end ...', or to the last entry when no end follows.
-    An end with no start before it is ignored."""
+    next '# MARK playpoll end ...'. When another start mark or the end of the
+    log comes first (a run killed with no end mark, or one still running), the
+    window ends at the last entry before it and ' (no end mark)' follows the
+    label. An end with no start before it is ignored."""
     out = []
     for i, e in enumerate(entries):
         m = START_RE.fullmatch(e.text) if e.dir == "#" else None
-        if m:
-            end = next((x.t for x in entries[i + 1:] if x.dir == "#" and END_RE.fullmatch(x.text)), entries[-1].t)
-            out.append((e.t, end, m[1] or ""))
+        if not m:
+            continue
+        last, end = e, None
+        for x in entries[i + 1:]:
+            if x.dir == "#" and END_RE.fullmatch(x.text):
+                end = x
+                break
+            if x.dir == "#" and START_RE.fullmatch(x.text):
+                break
+            last = x
+        label = m[1] or ""
+        out.append((e.t, end.t, label) if end else (e.t, last.t, label + " (no end mark)"))
+    return out
+
+
+def outages(entries) -> List[Outage]:
+    """hfbench.analyze's meshlog outages, each running on to the '# connected'
+    that ends it: lines are missing until meshlog is back, which can be 12 s
+    after the last '# ws error' (meshlog's 2 s wait, then a connect of up to
+    10 s). An outage meshlog never came back from ends at its last error."""
+    back = [e.t for e in entries if e.dir == "#" and e.text == "connected"]
+    out = []
+    for o in hfbench.analyze(entries).outages:
+        i = bisect.bisect_left(back, o.end)
+        out.append(Outage(o.t, back[i] if i < len(back) else o.end, o.n))
     return out
 
 
@@ -341,12 +369,12 @@ def _signed(seconds: float) -> str:
     return f"{round(seconds, 2) + 0.0:+.2f}"          # + 0.0: no '-0.00'
 
 
-def _window_lines(entries, rs: List[Restart], outages) -> List[str]:
+def _window_lines(entries, rs: List[Restart], spans: List[Outage]) -> List[str]:
     out = []
     for start, end, label in windows(entries):
         c = ask_counts([e for e in entries if start <= e.t <= end])
         n = sum(start <= r.reading.t <= end for r in rs)
-        outage = any(o.t <= end and o.end >= start for o in outages)
+        outage = any(o.t <= end and o.end >= start for o in spans)
         out.append(f"{hfbench.fmt_clock(start)}-{hfbench.fmt_clock(end)}  {label}: asks {c['asks']}, "
                    f"PlayInfo {c['playinfo']}, [mcu] busy {c['busy']}, other answers {c['other']}, "
                    f"no answer {c['none']}, [fan] busy {c['fan_busy']}, restarts {n}"
@@ -423,37 +451,43 @@ def _command_lines(cts: List[CmdTime]) -> List[str]:
     return out
 
 
-def _totals_lines(entries, outages) -> List[str]:
+def _totals_lines(entries, spans: List[Outage]) -> List[str]:
     c = ask_counts(entries)
     out = [f"asks: {c['asks']} PlayInfo asks, {c['raw']} raw lines; answers: PlayInfo {c['playinfo']}, "
            f"[mcu] busy {c['busy']}, other {c['other']}; no answer {c['none']}; [fan] busy {c['fan_busy']}"]
-    if outages:
+    if spans:
         out.append("meshlog outages (lines in these spans are missing):")
-        out += [f"  {hfbench.fmt_clock(o.t)} - {hfbench.fmt_clock(o.end)}  ({o.n} ws errors)" for o in outages]
+        out += [f"  {hfbench.fmt_clock(o.t)} - {hfbench.fmt_clock(o.end)}  ({o.n} ws errors)" for o in spans]
     return out
+
+
+def in_span(t: float, since: Optional[float], until: Optional[float]) -> bool:
+    """Whether time of day t % 86400 is inside since / until (seconds since
+    midnight, either None for open); a since later than the until is a span
+    across midnight."""
+    day = t % 86400
+    if since is not None and until is not None and since > until:
+        return day >= since or day <= until
+    return (since is None or day >= since) and (until is None or day <= until)
 
 
 def report(lines, since=None, until=None) -> List[str]:
     """The report's lines for a meshlog's lines; since / until (seconds since
-    midnight) keep the entries whose time of day is inside them."""
-    entries = hfbench.parse_log(lines)
-    if since is not None:
-        entries = [e for e in entries if e.t % 86400 >= since]
-    if until is not None:
-        entries = [e for e in entries if e.t % 86400 <= until]
+    midnight) keep the entries whose time of day is inside them (in_span)."""
+    entries = [e for e in hfbench.parse_log(lines) if in_span(e.t, since, until)]
     rd = readings(entries)
     rs, loose = find_restarts(rd, entries, mcu_lines(entries))
     segs = segments(rd, rs)
-    outages = hfbench.analyze(entries).outages
+    spans = outages(entries)
     sections = (
-        ("playpoll windows", _window_lines(entries, rs, outages)),
+        ("playpoll windows", _window_lines(entries, rs, spans)),
         ("PlayInfo timeline", _timeline_lines(segs)),
         ("restarts", _restart_lines(rs)),
         ("MCU lines not beside a restart", _loose_lines(loose)),
         ("clips", _clip_lines(rd, rs, segs)),
         ("gaps in the replies", _gap_lines(gaps(entries, rd))),
         ("command to [mcu] reply", _command_lines(command_times(entries, rs))),
-        ("totals", _totals_lines(entries, outages)),
+        ("totals", _totals_lines(entries, spans)),
     )
     out: List[str] = []
     for title, body in sections:
@@ -471,11 +505,11 @@ def main(argv=None) -> int:
         since = hfbench.parse_clock(args.since) if args.since else None
         until = hfbench.parse_clock(args.until) if args.until else None
         with open(args.logfile, encoding="utf-8", errors="replace") as f:
-            text = report(f, since, until)
-    except (ValueError, OSError) as e:
+            lines = f.readlines()
+    except (ValueError, OSError) as e:       # a bad time or file only: a fault in report() keeps its traceback
         print(f"error: {e}")
         return 1
-    print("\n".join(text))
+    print("\n".join(report(lines, since, until)))
     return 0
 
 
