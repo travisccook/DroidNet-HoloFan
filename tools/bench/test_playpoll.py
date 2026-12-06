@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Tests for playpoll.py: the send grid on a fake clock, the limits, the marks
-and the exit status, with fake senders only (any real network call fails the
-test). Run:
+"""Tests for playpoll.py: the send grid on a fake clock, the limits, the marks,
+the exit status and how a signal stops it, with fake senders only (any real
+network call fails the test; the child processes get the same fakes). Run:
     python3 -B -m unittest discover -s tools/bench -p 'test_playpoll.py'
 """
 import argparse
 import contextlib
 import io
 import os
+import shutil
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -18,6 +22,8 @@ import hfbench  # noqa: E402
 import playpoll  # noqa: E402
 
 REAL_WCB_SENDER = hfbench.wcb_sender
+HERE = os.path.dirname(os.path.abspath(__file__))
+STOPS = [getattr(signal, n) for n in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, n)]
 
 
 def no_network(*a, **k):
@@ -164,7 +170,13 @@ class MainTest(Base):
             self.made.append((host, host_ip, port, sent))
             return send
 
-        for p in (mock.patch.object(playpoll, "TAIL_S", 0.0), mock.patch.object(hfbench, "wcb_sender", factory)):
+        for signum in STOPS:                         # main changes them; the runner keeps its own
+            self.addCleanup(signal.signal, signum, signal.getsignal(signum))
+            if signum != signal.SIGINT:
+                signal.signal(signum, signal.SIG_DFL)  # as in a terminal, whatever started this runner
+        self.kills = []
+        for p in (mock.patch.object(playpoll, "TAIL_S", 0.0), mock.patch.object(hfbench, "wcb_sender", factory),
+                  mock.patch("os.kill", lambda pid, signum: self.kills.append((pid, signum)))):
             p.start()
             self.addCleanup(p.stop)
 
@@ -182,13 +194,77 @@ class MainTest(Base):
             texts = [hfbench.parse_line(line).text for line in f.read().splitlines()]
         self.assertEqual(texts, ["MARK playpoll start 4 Hz 0.5 s", "MARK playpoll end sent=2 failed=0"])
 
+    def last_mark(self):
+        with open(self.log) as f:
+            return hfbench.parse_line(f.read().splitlines()[-1]).text
+
     def test_ctrl_c_still_writes_the_end_mark(self):
         self.interrupt_at = 2
         rc, out = self.call(["HOST", "4", "0.5", "--log", self.log])
         self.assertEqual(rc, 1)
         self.assertIn("interrupted", out)
-        with open(self.log) as f:
-            self.assertEqual(hfbench.parse_line(f.read().splitlines()[-1]).text, "MARK playpoll end sent=1 failed=0")
+        self.assertEqual(self.last_mark(), "MARK playpoll end sent=1 failed=0")
+
+    def test_ctrl_c_ends_by_sigint_after_the_end_mark(self):
+        # Exiting with status 1 would tell bash the Ctrl-C was handled, and a
+        # runbook script would go on to its next mark, send and poll.
+        self.interrupt_at = 2
+        rc, out = self.call(["HOST", "4", "0.5", "--log", self.log])
+        self.assertEqual(self.kills, [(os.getpid(), signal.SIGINT)])
+        self.assertEqual(signal.getsignal(signal.SIGINT), signal.SIG_DFL)   # so the kill is not caught again
+        self.assertEqual(self.last_mark(), "MARK playpoll end sent=1 failed=0")
+        self.assertIn("sent 1, failed 0, skipped 0, interrupted", out)
+        self.assertEqual(rc, 1)                      # only when os.kill returns, as the fake does
+
+    def test_no_kill_without_an_interrupt(self):
+        self.call(["HOST", "4", "0.5", "--log", self.log])
+        self.assertEqual(self.kills, [])
+
+    def test_sigterm_and_sighup_write_the_end_mark_and_end_by_that_signal(self):
+        # kill, a stopped background task or a closed terminal: without a
+        # handler Python skips the finally, so no end mark, and playreport would
+        # run this window on into the next run's.
+        for signum in STOPS[1:]:
+            with self.subTest(signal=signum):
+                self.kills.clear()
+                calls = []
+
+                def factory(host, host_ip=None, port=None):
+                    def send(c):
+                        calls.append(c)
+                        if len(calls) == 2:
+                            self.assertNotEqual(signal.getsignal(signum), signal.SIG_DFL, "no handler")
+                            signal.raise_signal(signum)     # delivered here, in the main thread
+                        return True
+                    send.ip = "192.0.2.2"
+                    return send
+
+                with mock.patch.object(hfbench, "wcb_sender", factory):
+                    rc, out = self.call(["HOST", "4", "1", "--log", self.log])
+                self.assertEqual(self.last_mark(), "MARK playpoll end sent=1 failed=0")
+                self.assertIn("interrupted", out)
+                self.assertEqual((self.kills, rc), ([(os.getpid(), signum)], 1))
+                self.assertEqual(signal.getsignal(signum), signal.SIG_DFL)
+
+    def test_the_handlers_go_back_when_it_ends(self):
+        self.call(["HOST", "4", "0.5", "--log", self.log])
+        self.assertEqual([signal.getsignal(s) for s in STOPS[1:]], [signal.SIG_DFL] * len(STOPS[1:]))
+
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "no SIGHUP here")
+    def test_a_signal_set_to_be_ignored_stays_ignored(self):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)       # nohup
+        seen = []
+
+        def factory(host, host_ip=None, port=None):
+            def send(c):
+                seen.append(signal.getsignal(signal.SIGHUP))
+                return True
+            send.ip = "192.0.2.2"
+            return send
+
+        with mock.patch.object(hfbench, "wcb_sender", factory):
+            self.call(["HOST", "4", "0.25", "--log", self.log])
+        self.assertEqual(seen, [signal.SIG_IGN])
 
     def test_ctrl_c_in_the_tail_wait_still_writes_the_end_mark(self):
         def fake(s):
@@ -200,8 +276,8 @@ class MainTest(Base):
                 contextlib.redirect_stderr(out):
             rc = playpoll.main(["HOST", "4", "0.25", "--log", self.log], sleep=fake)
         self.assertEqual(rc, 1)
-        with open(self.log) as f:
-            self.assertEqual(hfbench.parse_line(f.read().splitlines()[-1]).text, "MARK playpoll end sent=1 failed=0")
+        self.assertEqual(self.last_mark(), "MARK playpoll end sent=1 failed=0")
+        self.assertEqual(self.kills, [(os.getpid(), signal.SIGINT)])
 
     def test_port_from_hfport_and_option(self):
         os.environ["HFPORT"] = "/dev/ttyACM0"
@@ -274,6 +350,97 @@ class MainTest(Base):
         self.assertIn("sent 1, failed 1, skipped 0", out)
         with open(self.log) as f:
             self.assertEqual(hfbench.parse_line(f.read().splitlines()[-1]).text, "MARK playpoll end sent=1 failed=1")
+
+
+CHILD = """\
+import os, signal, socket, sys, time, urllib.request
+sys.path.insert(0, {here!r})
+
+
+def no_network(*a, **k):
+    raise AssertionError("the child tried to use the network")
+
+
+socket.getaddrinfo = urllib.request.urlopen = no_network
+for name in ("SIGTERM", "SIGHUP"):                   # as in a terminal, whatever started the tests
+    if hasattr(signal, name):
+        signal.signal(getattr(signal, name), signal.SIG_DFL)
+signal.signal(signal.SIGINT, signal.default_int_handler)
+import hfbench, playpoll
+
+
+def factory(host, host_ip=None, port=None):
+    def send(c):
+        time.sleep(0.01)
+        return True
+    send.ip = host_ip
+    return send
+
+
+hfbench.wcb_sender = factory
+playpoll.TAIL_S = 0.05
+sys.exit(playpoll.main(["192.0.2.5", "4", "600", "--log", sys.argv[1]]))
+"""
+
+
+class ProcessTest(Base):
+    """playpoll in a real process, stopped by a real signal once its start mark
+    is in the log; its stdout is a pipe, so it is block-buffered."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.log, self.child = os.path.join(self.tmp, "mesh.log"), os.path.join(self.tmp, "child.py")
+        open(self.log, "w").close()
+        with open(self.child, "w") as f:
+            f.write(CHILD.format(here=HERE))
+
+    def wait_for_start(self, proc):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and proc.poll() is None:
+            with open(self.log) as f:
+                if "playpoll start" in f.read():
+                    return
+            time.sleep(0.02)
+        proc.kill()
+        self.fail(f"no start mark (exit {proc.poll()})")
+
+    def marks(self):
+        with open(self.log) as f:
+            return [hfbench.parse_line(line).text for line in f.read().splitlines()]
+
+    def test_sigterm_ends_it_by_sigterm_after_the_end_mark(self):
+        env = {k: v for k, v in os.environ.items() if k != "HFPORT"}
+        proc = subprocess.Popen([sys.executable, "-B", self.child, self.log], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, env=env)
+        self.wait_for_start(proc)
+        proc.send_signal(signal.SIGTERM)
+        out, _ = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, -signal.SIGTERM, out)
+        texts = self.marks()
+        self.assertEqual(texts[0], "MARK playpoll start 4 Hz 600 s")
+        self.assertRegex(texts[-1], r"^MARK playpoll end sent=\d+ failed=0$")
+        self.assertIn(", interrupted", out)           # flushed before the signal ended it
+
+    @unittest.skipUnless(shutil.which("bash") and hasattr(os, "killpg"), "needs bash and process groups")
+    def test_ctrl_c_stops_the_script_around_it(self):
+        after = os.path.join(self.tmp, "after")
+        script = os.path.join(self.tmp, "run.sh")
+        with open(script, "w") as f:
+            f.write('"$1" -B "$2" "$3"\ntouch "$4"\n')
+        env = {k: v for k, v in os.environ.items() if k != "HFPORT"}
+        proc = subprocess.Popen(["bash", script, sys.executable, self.child, self.log, after],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+                                start_new_session=True,      # its own group, as a terminal's foreground job
+                                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        self.wait_for_start(proc)
+        os.killpg(proc.pid, signal.SIGINT)            # what Ctrl-C does
+        out, _ = proc.communicate(timeout=20)
+        self.assertRegex(self.marks()[-1], r"^MARK playpoll end sent=\d+ failed=0$")
+        self.assertFalse(os.path.exists(after), "bash went on to the next line")
+        self.assertEqual(proc.returncode, -signal.SIGINT, out)
 
 
 if __name__ == "__main__":

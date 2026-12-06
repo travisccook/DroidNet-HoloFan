@@ -16,25 +16,33 @@ Each ask is ';wHoloFan,#HLFXget_playinfo' with expect_reply false. The asks
 keep to a grid 1/RATE apart. When DroidNet answers late, a slot that can no
 longer start before the next one is due is skipped and counted, never made up
 with quicker sends. A failed send is printed and counted, and the asks go on.
-Ctrl-C stops early.
+
+Ctrl-C stops early, and so do SIGTERM (kill, a stopped background task) and
+SIGHUP (a closed terminal). The end mark and the summary line are still
+written; then playpoll ends by that same signal, so a shell script running it
+stops there too, as it would for any program the signal ends. A signal the
+shell set to be ignored (nohup ignores SIGHUP) stays ignored.
 
 The two marks, in the 'hfbench.py mark' format:
     # MARK playpoll start <RATE> Hz <SECONDS> s
-    # MARK playpoll end sent=<n> failed=<k>       (after a Ctrl-C too)
+    # MARK playpoll end sent=<n> failed=<k>       (after a stop too)
 The end mark comes 1 s after the last ask, so the last answers land inside
 the run. The fan's answers go to the meshlog: playreport.py reads them there,
 this script does not.
 
-Exit status: 0 no failed send and no Ctrl-C (skipped slots still give 0),
-1 a failed send, a Ctrl-C or a setup error, 2 a bad argument (nothing sent).
+Exit status: 0 no failed send (skipped slots still give 0), 1 a failed send
+or a setup error, 2 a bad argument (nothing sent). Stopped by a signal, it
+ends by that signal (a shell shows 130 for Ctrl-C, 143 for SIGTERM, 129 for
+SIGHUP).
 """
 import argparse
 import ipaddress
 import os
+import signal
 import sys
 import time
 from collections import namedtuple
-from typing import Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hfbench  # noqa: E402
@@ -43,6 +51,7 @@ ASK = ";wHoloFan,#HLFXget_playinfo"
 MAX_RATE = 4.0                               # asks a second (the fastest phase of the measurements)
 MAX_SECONDS = 600.0
 TAIL_S = 1.0                                 # after the last ask, before the end mark
+STOP_SIGNALS = ("SIGTERM", "SIGHUP")         # stop it as Ctrl-C (SIGINT) does
 
 Counts = namedtuple("Counts", "sent failed skipped interrupted")
 
@@ -121,6 +130,37 @@ def poll(send, rate, seconds, now=time.monotonic, sleep=time.sleep, out=print) -
     return Counts(sent, failed, skipped, interrupted)
 
 
+def catch_stops(caught: List[int]) -> Dict[int, object]:
+    """Make each of STOP_SIGNALS raise KeyboardInterrupt, as Ctrl-C does, so
+    the end mark is still written (Python's own handling of them skips every
+    finally block), and append each one that arrives to caught. A signal set
+    to be ignored stays ignored. Returns the handlers it replaced."""
+    def stop(signum, frame):
+        caught.append(signum)
+        raise KeyboardInterrupt
+
+    replaced = {}
+    for name in STOP_SIGNALS:
+        signum = getattr(signal, name, None)         # no SIGHUP on Windows
+        if signum is not None and signal.getsignal(signum) == signal.SIG_DFL:
+            replaced[signum] = signal.signal(signum, stop)
+    return replaced
+
+
+def end_by(signum: int) -> None:
+    """End this process by signum's default action, after writing out what
+    stdout and stderr still hold: a shell then sees the signal rather than an
+    exit status and stops a script running this one, as it would for any
+    program the signal ends."""
+    for f in (sys.stdout, sys.stderr):
+        try:
+            f.flush()
+        except (OSError, ValueError):                # a closed terminal
+            pass
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+
+
 def main(argv=None, sleep=time.sleep) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("host", help="the DroidNet Pi the WCB is plugged into: a name or an IPv4 address")
@@ -144,18 +184,27 @@ def main(argv=None, sleep=time.sleep) -> int:
     if ip is None:
         print(f"{name} -> {send.ip}")
 
-    print(hfbench.append_mark(args.log, start_label(args.rate, args.seconds)))
+    caught: List[int] = []
+    replaced = catch_stops(caught)
     counts = Counts(0, 0, 0, False)
     try:
-        counts = poll(send, args.rate, args.seconds)
-        sleep(TAIL_S)                        # the last answers land before the end mark
-    except KeyboardInterrupt:                # in the tail wait: it only ends the wait
-        counts = counts._replace(interrupted=True)
+        try:
+            print(hfbench.append_mark(args.log, start_label(args.rate, args.seconds)))
+            counts = poll(send, args.rate, args.seconds)
+            sleep(TAIL_S)                    # the last answers land before the end mark
+        except KeyboardInterrupt:            # in the tail wait: it only ends the wait
+            counts = counts._replace(interrupted=True)
+        finally:
+            print(hfbench.append_mark(args.log, end_label(counts)))
+            print(f"sent {counts.sent}, failed {counts.failed}, skipped {counts.skipped}"
+                  + (", interrupted" if counts.interrupted else ""))
     finally:
-        print(hfbench.append_mark(args.log, end_label(counts)))
-        print(f"sent {counts.sent}, failed {counts.failed}, skipped {counts.skipped}"
-              + (", interrupted" if counts.interrupted else ""))
-    return 0 if counts.failed == 0 and not counts.interrupted else 1
+        for signum, handler in replaced.items():
+            signal.signal(signum, handler)
+    if counts.interrupted:
+        end_by(caught[0] if caught else signal.SIGINT)
+        return 1                             # only when os.kill returns (a test's fake)
+    return 0 if counts.failed == 0 else 1
 
 
 if __name__ == "__main__":
