@@ -1,4 +1,5 @@
 #include "LiftCommands.h"
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -109,12 +110,67 @@ int formatReply(Cmd cmd, const Status& s, char* out, size_t outSize) {
     case Cmd::Q_POS:    n = snprintf(out, outSize, "#HL:POS %ld", (long)s.pos); break;
     case Cmd::Q_LIMITS: n = snprintf(out, outSize, "#HL:LIMITS upper=%d lower=%d", s.upper ? 1 : 0, s.lower ? 1 : 0); break;
     case Cmd::Q_ENC:    n = snprintf(out, outSize, "#HL:ENC %lld", (long long)s.enc); break;
-    case Cmd::Q_INFO:   n = snprintf(out, outSize, "#HL:INFO ver=%s board=ESP32ThingPlus slot=%s", s.fw, s.slot); break;
+    case Cmd::Q_INFO:   n = snprintf(out, outSize, "#HL:INFO ver=%s board=ESP32ThingPlus slot=%s guard=%u hw=%" PRIu32 " perm=%" PRIu32,
+                                s.fw, s.slot, (unsigned)s.guard, s.hw, s.perm);
+      break;
     case Cmd::Q_HELP:
-      n = snprintf(out, outSize, "#HL:HELP U D S H X G<pos> V<0-255> M<n> ON OF SAVE LOAD CFGRST R Q P L E I ? F1 F0 Z<P|I|N|KS|KP|X|Q>");
+      n = snprintf(out, outSize, "#HL:HELP U D S H X G<pos> V<0-255> M<n> ON OF SAVE LOAD CFGRST R Q P L E I ? F1 F0 QD<var>[,<c>] A<n>,<s>,<var> AG<node> F1,<n> Z<P|I|N|KS|KP|X|Q>");
       break;
     default: return -1;
   }
+  if (n < 0 || (size_t)n >= outSize) return -1;
+  return n;
+}
+
+// ---- #HLQD<var>[,<c>] ------------------------------------------------------
+
+bool isWcbVarName(const char* s) {
+  size_t n = 0;
+  for (; s[n]; n++) {
+    char c = s[n];
+    bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+    if (!ok || n >= WCB_VAR_MAX) return false;
+  }
+  return n > 0;
+}
+
+bool isWcbCmdChar(char c) {
+  if (c <= ' ' || c > '~') return false;                       // printable ASCII, not space
+  if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) return false;
+  return c != '^' && c != ',' && c != '{';
+}
+
+bool parseDownQuery(const char* line, DownQuery& out) {
+  if (strncmp(line, "#HLQD", 5) != 0) return false;
+  const char* r = line + 5;
+  const char* comma = strchr(r, ',');
+  size_t n = comma ? (size_t)(comma - r) : strlen(r);
+  if (n == 0 || n > WCB_VAR_MAX) return false;
+  char var[WCB_VAR_MAX + 1];
+  memcpy(var, r, n);
+  var[n] = '\0';
+  if (!isWcbVarName(var)) return false;
+  char c = ';';
+  if (comma) {
+    if (comma[1] == '\0' || comma[2] != '\0' || !isWcbCmdChar(comma[1])) return false;
+    c = comma[1];
+  }
+  memcpy(out.var, var, n + 1);
+  out.cmdChar = c;
+  return true;
+}
+
+bool isLiftDown(const Status& s) {
+  bool driven = s.state == State::HOMING || s.state == State::MOVING ||
+                s.state == State::MOVING_UP;
+  // Both switches pressed is a wiring fault (NC switches: a broken wire or
+  // lost GND reads pressed), never "down"
+  return s.lower && !s.upper && !driven;
+}
+
+int formatDownAnswer(const DownQuery& q, bool down, char* out, size_t outSize) {
+  if (!isWcbCmdChar(q.cmdChar) || !isWcbVarName(q.var)) return -1;
+  int n = snprintf(out, outSize, "%cV,%s,%d", q.cmdChar, q.var, down ? 1 : 0);
   if (n < 0 || (size_t)n >= outSize) return -1;
   return n;
 }

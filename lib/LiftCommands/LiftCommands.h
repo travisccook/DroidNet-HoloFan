@@ -54,11 +54,52 @@ struct Status {
   const char* error = "";     // MotionController error message
   const char* fw = "";
   const char* slot = "";      // running OTA slot label, e.g. "app0"
+  uint8_t  guard = 0;         // lift guard node (0 = off)
+  uint32_t hw = 0;            // highest permission number ever seen
+  uint32_t perm = 0;          // the live permission's number, 0 when none
 };
 
 // Format the reply for a query command into out (no trailing CR; the WCB adds
 // it). Returns the length, or -1 if `cmd` is not a query or out is too small.
 int formatReply(Cmd cmd, const Status& s, char* out, size_t outSize);
+
+// ---- #HLQD<var>[,<c>]: "is the lift down?", answered into a WCB variable ----
+// The answer "<c>V,<var>,<d>" is a WCB command: sent to the asking WCB, it
+// sets that WCB's variable <var> to d, which its stored commands can test
+// with IF. Who gets the answer is decided in src/HoloMesh.cpp.
+
+static constexpr size_t WCB_VAR_MAX = 15;   // the WCB's longest variable name
+
+struct DownQuery {
+  char var[WCB_VAR_MAX + 1] = {0};   // 1-15 of A-Z a-z 0-9 _
+  char cmdChar = ';';                // the asking WCB's command character
+};
+
+// A WCB variable name: 1-15 ASCII letters, digits or underscores.
+bool isWcbVarName(const char* s);
+
+// A command character the answer may start with: printable ASCII, not a
+// letter or digit, and not ^ (WCB delimiter), comma (WCB separator), {
+// (a WCB reads such a line as JSON) or space.
+bool isWcbCmdChar(char c);
+
+// Parse one normalized line "#HLQD<var>" or "#HLQD<var>,<c>". False for
+// anything else, including a bad name or character (no answer is sent).
+bool parseDownQuery(const char* line, DownQuery& out);
+
+// True only when the lower limit switch reads pressed, the upper one does
+// not (both pressed is a wiring fault), and the motor is not being driven
+// (not HOMING, MOVING or MOVING_UP). MOVING_DOWN counts like the still
+// states: a lift lowering onto its switch is down, and handleManualDown stops
+// the motor on the switch on its next update anyway. Homing, STOPPED and ERROR
+// do not matter on their own: the switch decides, so a lift that stops
+// short of it answers 0. A broken lower-switch wire reads pressed, so it
+// answers 1 wherever the lift is.
+bool isLiftDown(const Status& s);
+
+// Format the answer "<c>V,<var>,<1|0>" into out (no trailing CR). Returns
+// the length, or -1 if the query is not valid or out is too small.
+int formatDownAnswer(const DownQuery& q, bool down, char* out, size_t outSize);
 
 }  // namespace lift
 #endif
