@@ -58,6 +58,11 @@ The node returns to the mesh (3 boot announces, heartbeat, WDP adverts) on:
 - the Wi-Fi link down for 20 s while serving;
 - a power cycle.
 
+HoloFan 0.9.21 only: a restart also ends maintenance, and the fan tells the
+WCB that last commanded it: "[fan] restarted (rst=N), in maintenance", or
+"[fan] restarted after an OTA or restart (rst=3)" after the reboot that ends
+an OTA (docs/SERIAL_COMMANDS.md). Not yet tried on a fan.
+
 There is no idle timeout.
 
 The node rejoins with the mesh settings it booted with (changed ones still

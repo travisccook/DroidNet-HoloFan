@@ -7,6 +7,7 @@
 #include "FanController.h"
 #include "McuSpi.h"
 #include "McuUart.h"
+#include "TermRecord.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -137,6 +138,7 @@ static void reportMcuState() {
   if ((!bootFormatted && s_fan.bootDone()) || (bootFormatted && s_fan.takeBootLate())) {
     char line[CON_LINE_MAX + 1];
     if (s_fan.formatBoot(line, sizeof(line)) > 0) {
+      fanlogic::bootLineAddRst(line, sizeof(line), (int)esp_reset_reason());   // 0.9.21: "; rst=N" when it fits
       printf("%s\n", line);                       // UART0 now; RTERM at the first mesh command
       xSemaphoreTake(s_lock, portMAX_DELAY);
       strcpy(s_bootLine, line);

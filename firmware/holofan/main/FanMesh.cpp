@@ -18,6 +18,7 @@
 #include "SagLog.h"
 #include "SagMeter.h"
 #include "MaintVolume.h"
+#include "TermRecord.h"
 #include "TxPower.h"
 #include "ValidityGate.h"
 #include "WcbNode.h"
@@ -76,6 +77,13 @@ static char                s_recLine[CON_LINE_MAX + 1];   // a reset report, sen
 // 0.9.12: the volume to put back after maintenance mode (volume 1 meanwhile),
 // kept like s_rec through the reboot that ends an OTA.
 static __NOINIT_ATTR fanlogic::MaintVolumeRecord s_mv;
+// 0.9.21: the WCB that last commanded the fan, kept like s_rec, so the next
+// boot can tell it "[fan] restarted (rst=N)" without waiting for a command.
+static __NOINIT_ATTR fanlogic::TermRecord s_termRec;
+static_assert(fanlogic::TERM_TARGET_MAX == wcb::MAX_ID, "TermRecord targets are node ids");
+static uint8_t             s_restartTo = 0;               // the WCB to tell, 0 = nothing to send
+static uint8_t             s_restartTries = 0;            // sendTerm attempts left
+static char                s_restartLine[CON_LINE_MAX + 1];
 static bool                s_mvDue = false;               // put it back at s_mvAt
 static uint32_t            s_mvAt = 0;
 constexpr uint32_t MAINT_VOLUME_WAIT_MS = 2000;   // for volume 1 to read back before the Wi-Fi starts
@@ -217,6 +225,7 @@ static void loudLoop() {
       con("[test] the radio did not come back: restarting");
       vTaskDelay(pdMS_TO_TICKS(100));
       fanMcuHoldForRestart();
+      fanlogic::termRecordSetPlanned(s_termRec);
       esp_restart();
       break;
     case A::REPORT:
@@ -380,6 +389,7 @@ static void maintLoop() {
   switch (s_maint.poll(nowMs(), maintidf::hasIp(), maintidf::uploadActive())) {
     case maint::Action::LEAVE_MESH_AND_JOIN:
       con("[maint] leaving mesh, joining profile %u (%s)", s_maint.profile(), s_cfg.profile[s_maint.profile() - 1].ssid);
+      fanlogic::termRecordSetMaint(s_termRec, true);   // a restart from here on says ", in maintenance"
       s_node.suspend();
       if (s_radioUp) { s_radio.stop(); s_radioUp = false; }
       waitMaintVolume();
@@ -406,6 +416,7 @@ static void maintLoop() {
       con("[maint] returning to mesh");
       maintidf::stop();
       if (radioStart()) s_node.rejoin();   // retried from the mesh task's loop if it fails
+      fanlogic::termRecordSetMaint(s_termRec, false);
       if (fanlogic::maintVolumeValid(s_mv)) { s_mvDue = true; s_mvAt = nowMs() + MAINT_VOLUME_BACK_MS; }
       break;
     case maint::Action::NONE:
@@ -416,6 +427,7 @@ static void maintLoop() {
     con("[maint] OTA image staged; rebooting");
     vTaskDelay(pdMS_TO_TICKS(300));                 // let the HTTP 200 leave
     fanMcuHoldForRestart();
+    fanlogic::termRecordSetPlanned(s_termRec);
     esp_restart();
   }
 }
@@ -511,6 +523,7 @@ static void handleConsole(char* line) {
       con("restarting...");
       vTaskDelay(pdMS_TO_TICKS(100));
       fanMcuHoldForRestart();
+      fanlogic::termRecordSetPlanned(s_termRec);
       esp_restart();
       return;
     default:
@@ -584,6 +597,7 @@ static void gateLoop() {
       con("[ota] mesh not up within 30 s: rolling back");
       vTaskDelay(pdMS_TO_TICKS(100));
       fanMcuHoldForRestart();
+      fanlogic::termRecordSetPlanned(s_termRec);     // the image it rolls back to reads it if 0.9.21 or later
       esp_ota_mark_app_invalid_rollback_and_reboot();
       break;
     case maint::Verdict::NONE:
@@ -639,9 +653,16 @@ static void meshTask(void*) {
     gateLoop();
     cyclesLoop();
     s_node.poll();
+    // 0.9.21: this boot followed a restart; tell the WCB that last commanded
+    // the fan once the node is up (s_termTarget stays unset: other lines
+    // still wait for a command). Up to 3 tries while sendTerm fails.
+    if (s_restartTo && s_node.started()) {
+      if (s_node.sendTerm(s_restartTo, s_restartLine) || --s_restartTries == 0) s_restartTo = 0;
+    }
     for (int i = 0; i < CMDS_PER_LOOP && s_maint.state() == maint::State::MESH && s_node.popCommand(sender, line, sizeof(line)); i++) {
       if (!dispatch(sender, line)) continue;      // not ours: neither the RTERM target nor the reset report
       s_termTarget = sender;                       // RTERM goes to whoever talked to us last (lines go out in pumpTerm)
+      fanlogic::termRecordSet(s_termRec, sender);  // and is told of the next restart (0.9.21)
       char boot[CON_LINE_MAX + 1];
       if (fanMcuTakeBootLine(boot, sizeof(boot))) con("%s", boot);   // what the MCU said at connect (0.9.8)
       if (fanMcuTakeLatchedUnprompted(boot, sizeof(boot))) con("[mcu] while off the mesh: %s", boot);
@@ -681,6 +702,14 @@ void fanMeshStart() {
   // maintenance): the MCU still plays at the maintenance volume.
   if (esp_reset_reason() == ESP_RST_POWERON) fanlogic::maintVolumeClear(s_mv);
   else if (fanlogic::maintVolumeValid(s_mv)) { s_mvDue = true; s_mvAt = nowMs() + MAINT_VOLUME_BOOT_MS; }
+  // 0.9.21: not cleared on a power-on, unlike s_mv: magic and CRC reject what
+  // a real power-up leaves in RAM, and an ESP-only power-on reset (rst=1, a
+  // deep supply dip) is a restart worth reporting.
+  if (fanlogic::restartReport(s_termRec, (int)esp_reset_reason(), s_restartLine, sizeof(s_restartLine)) > 0) {
+    printf("%s\n", s_restartLine);
+    s_restartTo = s_termRec.target;
+    s_restartTries = 3;
+  }
   const esp_partition_t* run = esp_ota_get_running_partition();
   if (run) strncpy(s_slot, run->label, sizeof(s_slot) - 1);
   configstore::load(s_cfg, DEFAULT_ID, DEFAULT_ALIAS);

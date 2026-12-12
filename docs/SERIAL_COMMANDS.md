@@ -125,9 +125,26 @@ Diagnostics (bench):
     Unsolicited RTERM lines (0.9.8), sent to the WCB that last sent an
              #HLF/#HLZ command:
              "[fan] MCU at connect: ble on, loop all, br 2, vol 3, angle
-             164; playing <clip> <progress>/<total>" once
+             164; playing <clip> <progress>/<total>; rst=1" once
              after each ESP boot, at the first command (an OTA or ESP
-             reset does not power-cycle the MCU; a relay cycle does)
+             reset does not power-cycle the MCU; a relay cycle does).
+             "; rst=N", this boot's ESP reset reason as #HLFQ gives it,
+             is new in 0.9.21 (not yet tried on a fan); it ends the
+             "[fan] MCU first settings (read late): ..." line too
+             "[fan] restarted (rst=9)" (HoloFan 0.9.21, not yet tried on
+             a fan): sent by itself, without a command, as soon as the
+             mesh is up after a boot that followed a restart, to the WCB
+             that last sent the fan a command before it. rst is the
+             ESP's reset reason: 1 power-on reset of the ESP alone (RAM
+             kept through a short supply dip), 3 software, 4 crash, 5-7
+             watchdog, 9 brownout. ", in maintenance" is added when the
+             restart came in maintenance mode, which the restart ends.
+             "[fan] restarted after an OTA or restart (rst=3)" instead
+             when the fan restarted itself: the reboot that ends an OTA,
+             a rollback, the console's "mesh restart", or a #HLFY radio
+             that did not come back. Nothing is sent after a real
+             power-up (RAM lost), or while no WCB has sent the fan a
+             command since its last real power-up
              "[mcu] UNPROMPTED: vol 2->3", "loop one->all",
              "ble on->off", "br ..", "angle ..", "clip A->B" (loop one),
              "after NOMCU: ..": the MCU changed without a command of ours
