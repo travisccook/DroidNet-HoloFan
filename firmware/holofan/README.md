@@ -11,6 +11,9 @@ the one wired first flash, updates arrive over Wi-Fi in maintenance mode
 (`;wHoloFan,#HLZX1` on a WCB, or three power cycles of 2-10 s each), and a
 new image must reach the mesh within 30 s or it rolls back by itself (since
 0.9.19: receive a frame from another node, so keep a WCB on and in range).
+Since 0.9.21 no maintenance join starts in the fan's first 20 s after a boot:
+an earlier request is held until then (lib/FanLogic/MaintStart.h,
+docs/MAINTENANCE_API.md).
 
 ## Layout
 
@@ -142,7 +145,13 @@ the code is meant to do, not a result. Start with ./build.sh.
           characters, or with four arguments        the MCU
     F12   three power cycles of 2-10 s              maintenance mode, as before. Two
                                                     cycles, console "mesh restart", 10 s,
-                                                    one more cycle: no maintenance mode
+                                                    one more cycle: no maintenance mode.
+                                                    0.9.21: "[maint] starting up: joining
+                                                    profile 1 in 18 s", then maintenance
+                                                    at about 20 s after the third power-up
+          0.9.21: a mesh #HLZX2 about 5 s after     "[maint] starting up: joining profile
+          a power-up, then #HLFXget_setting         2 in .. s" at the WCB, again after the
+          during the hold                           #HLFX; the fan joins at about 20 s
 
 ## Safety rules in the code
 

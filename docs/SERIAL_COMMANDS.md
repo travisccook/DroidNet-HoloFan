@@ -269,6 +269,10 @@ docs/MAINTENANCE_API.md.
     #HLZKS<p><hex>  the same SSID, in hex                               saved
     #HLZKP<p><hex>  the same passphrase, in hex (empty = open network)  saved
     #HLZX<p>        enter maintenance mode on profile p (see docs/MAINTENANCE_API.md)
+                    HoloFan 0.9.21 only (not yet tried on a fan): in the
+                    fan's first 20 s after a boot it is held, and the fan
+                    says "[maint] starting up: joining profile <p> in <s> s",
+                    again after every command until the hold ends at 20 s
     #HLZQ           query (reply):
                     #HL:NODE id=.. name=.. reply=on|off ch=.. q=.. v2=<0|1> up=<0|1>
                              rx=.. rej=.. crc=.. dup=.. rt=.. gu=..

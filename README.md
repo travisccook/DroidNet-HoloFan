@@ -379,6 +379,8 @@ does this with `#HLF1` / `#HLF0`) or your own switch.
 yourself for firmware updates): send `#HLZX1` (Wi-Fi profile 1), or
 power-cycle the fan three times in a row, each time on for 2 to 10 s. The
 fan leaves the mesh, joins your Wi-Fi and answers at http://holofan.local.
+Since 0.9.21 it waits until it has been on for 20 s first, and says so:
+"[maint] starting up: joining profile 1 in 12 s" (not yet tried on a fan).
 
 **Keep a WCB switched on and in range while you update.** The new image must
 hear the mesh within 30 s of booting, or the fan rolls back to the previous

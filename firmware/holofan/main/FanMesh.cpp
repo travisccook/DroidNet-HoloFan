@@ -11,6 +11,7 @@
 #include "LoudTest.h"
 #include "MaintFsm.h"
 #include "MaintIdf.h"
+#include "MaintStart.h"
 #include "McuProto.h"
 #include "MeshRadioIdf.h"
 #include "NodeConfig.h"
@@ -58,6 +59,15 @@ static maint::MaintFsm     s_maint;
 static maint::ValidityGate s_gate;
 static maint::PowerCycleTrigger s_cycles;
 static uint8_t             s_storedCycles = 0;       // read once at boot
+// 0.9.21: a maintenance request before fan uptime 20 s is held until then
+// (MaintStart.h); the fan stays on the mesh and answers commands meanwhile.
+static fanlogic::MaintDefer s_defer;
+static bool                s_deferSaid = false;      // this command already said "starting up"
+static bool                s_fromMesh = false;       // the session running was entered by a WCB (set only on entry)
+// The hold must outlast the power-cycle count's CLEAR write (an NVS write at
+// uptime 10 s), with room to spare, so no join runs under it.
+static_assert(fanlogic::MAINT_EARLIEST_MS >= maint::PC_CLEAR_AFTER_MS + 5000,
+              "the start-up hold must end well after the power-cycle CLEAR");
 static QueueHandle_t       s_lines = nullptr;        // console lines from the UART0 reader
 static uint8_t             s_termTarget = 0;         // WCB that last sent us a command
 static char                s_slot[17] = "?";
@@ -338,15 +348,23 @@ static void runFan(const holofan::Cmd& c, uint8_t sender) {
   }
 }
 
-static void enterMaint(uint8_t profile) {
-  if (!s_maintOk) { con("[maint] refused: Wi-Fi station not available"); return; }
-  if (s_loud.active()) { con("[maint] refused: #HLFY test running"); return; }
-  if (sagRunning()) { con("[maint] refused: #HLFE sag meter running (no brownout reset)"); return; }
+// The refusals a held request would meet anyway (0.9.21: checked when it is
+// made and again when it runs). True: refused, and the line is printed.
+static bool maintFixedRefusal() {
+  if (!s_maintOk) { con("[maint] refused: Wi-Fi station not available"); return true; }
+  if (s_loud.active()) { con("[maint] refused: #HLFY test running"); return true; }
+  if (sagRunning()) { con("[maint] refused: #HLFE sag meter running (no brownout reset)"); return true; }
+  return false;
+}
+
+// True only when maintenance was really entered (the FSM left MESH).
+static bool enterMaint(uint8_t profile) {
+  if (maintFixedRefusal()) return false;
   bool set = profile >= 1 && profile <= 2 && s_cfg.profile[profile - 1].ssid[0];
   maint::Refusal r = s_maint.request(profile, set, true, nowMs());
   if (r != maint::Refusal::NONE) {
     con("[maint] refused: %s", r == maint::Refusal::BUSY ? "already in maintenance" : "profile not set");
-    return;
+    return false;
   }
   holofan::Status st;
   fanMcuSnapshot(&st, nullptr);
@@ -354,6 +372,40 @@ static void enterMaint(uint8_t profile) {
   if (fanlogic::maintVolumeEnter(s_mv, st.state == holofan::FanState::READY ? st.volume : 0) &&
       !fanMcuPost(holofan::Cmd(holofan::CmdType::VOLUME, fanlogic::MAINT_VOLUME)))
     con("[maint] MCU busy: the volume was not lowered");
+  return true;
+}
+
+// DroidNet reads this line (and moves its search by the seconds): keep its
+// text as it is.
+static void sayMaintHeld() {
+  con("[maint] starting up: joining profile %u in %lu s", (unsigned)s_defer.heldProfile(),
+      (unsigned long)s_defer.dueInS(nowMs()));
+  s_deferSaid = true;
+}
+
+// Every way into maintenance (0.9.21): #HLZX from the mesh or "hl", the
+// console's "mesh maint", three short power cycles (pcycle). Before uptime
+// 20 s the request is held and taken in meshTask.
+static void requestMaint(uint8_t profile, bool fromMesh, uint8_t sender, bool pcycle) {
+  if (maintFixedRefusal()) return;
+  if (!s_defer.request(profile, fromMesh, sender, pcycle, nowMs())) {
+    sayMaintHeld();
+    return;
+  }
+  if (enterMaint(profile)) s_fromMesh = fromMesh;
+}
+
+// A held request, once due. A WCB's request gets the RTERM back first, so a
+// refusal now reaches the WCB that asked, not one that talked in between.
+static void takeHeldMaint() {
+  uint8_t profile, sender;
+  bool fromMesh;
+  if (!s_defer.take(nowMs(), profile, fromMesh, sender)) return;
+  if (fromMesh) {
+    s_termTarget = sender;
+    fanlogic::termRecordSet(s_termRec, sender);     // a restart in this session is told to it too
+  }
+  if (enterMaint(profile)) s_fromMesh = fromMesh;
 }
 
 // Volume 1 must be in place before the Wi-Fi's full-power bursts start.
@@ -449,7 +501,7 @@ static void runZ(const nodecfg::ZCmd& z, uint8_t sender) {
       else con("[mesh] ERROR save failed");
       break;
     case nodecfg::ZResult::MAINT:
-      enterMaint((uint8_t)z.num);
+      requestMaint((uint8_t)z.num, sender != LOCAL_SENDER, sender, false);   // "hl #HLZX" is the console's
       break;
     case nodecfg::ZResult::QUERY: {
       char out[200];
@@ -522,7 +574,7 @@ static void handleConsole(char* line) {
       return;
     }
     case nodecfg::UsbType::MAINT:
-      enterMaint((uint8_t)u.a);
+      requestMaint((uint8_t)u.a, false, LOCAL_SENDER, false);
       return;
     case nodecfg::UsbType::RESTART:
       con("restarting...");
@@ -624,7 +676,7 @@ static void cyclesLoop() {
     case maint::PowerCycleTrigger::Action::ENTER_MAINT:
       pending = 0;
       con("[maint] %u power cycles: entering maintenance mode", maint::PC_CYCLES);
-      enterMaint(s_cfg.profile[0].ssid[0] ? 1 : 2);
+      requestMaint(s_cfg.profile[0].ssid[0] ? 1 : 2, false, LOCAL_SENDER, true);   // at 2 s: held until 20 s
       break;
     case maint::PowerCycleTrigger::Action::CLEAR:
       pending = 0;
@@ -665,6 +717,7 @@ static void meshTask(void*) {
       if (s_node.sendTerm(s_restartTo, s_restartLine) || --s_restartTries == 0) s_restartTo = 0;
     }
     for (int i = 0; i < CMDS_PER_LOOP && s_maint.state() == maint::State::MESH && s_node.popCommand(sender, line, sizeof(line)); i++) {
+      s_deferSaid = false;
       if (!dispatch(sender, line)) continue;      // not ours: neither the RTERM target nor the reset report
       s_termTarget = sender;                       // RTERM goes to whoever talked to us last (lines go out in pumpTerm)
       fanlogic::termRecordSet(s_termRec, sender);  // and is told of the next restart (0.9.21)
@@ -677,10 +730,15 @@ static void meshTask(void*) {
         s_rec.reported = 1;
         fanlogic::loudRecordSeal(s_rec);
       }
+      // 0.9.21: while a request is held, every answered command says so
+      // again (DroidNet's ask during the hold included): one lost line must
+      // not make an answer from the mesh read as a join that never started.
+      if (s_defer.held() && !s_deferSaid) sayMaintHeld();
     }
     if (xQueueReceive(s_lines, typed, 0) == pdTRUE) handleConsole(typed);
     loudLoop();
     recordLoudTest();
+    takeHeldMaint();                               // before pumpTerm: a refusal leaves before maintLoop suspends the node
     pumpTerm();
     maintLoop();
     // The radio failed to come back after maintenance: keep trying, or the

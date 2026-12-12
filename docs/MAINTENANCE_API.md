@@ -25,6 +25,23 @@ reset reason; before, only a power-on boot cleared it. Host-tested; not yet
 tried on a fan).
 The fan's UART0 console also takes "mesh maint <p>".
 
+HoloFan 0.9.21 only (host-tested; not yet tried on a fan): the fan starts no
+join in its first 20 s after a boot (a join a few seconds after power-up was
+followed by an ESP restart once; docs/HOW_IT_WORKS.md, section 7). A
+request that comes earlier (#HLZX, "mesh maint", the third power cycle) is
+held, and the fan says so (on its console, and on RTERM to the WCB that
+last sent it a command):
+
+    [maint] starting up: joining profile <p> in <s> s
+
+s is the time left, rounded up (at least 1). The fan stays on the mesh
+during the hold and runs the commands sent to it, and every #HLF/#HLZ
+command it is sent repeats that line with the seconds left. At 20 s it
+enters maintenance as above. A newer request during the hold replaces the
+held one, so only the last runs, except a held power-cycle entry, which
+nothing replaces. The power-cycle entry therefore starts at about 20 s
+after the third power-up, not 2 s.
+
 HoloFan 0.9.12: the fan plays at volume 1 while it is in maintenance, where
 Wi-Fi transmits at full power. The volume it had comes back 5 s after the
 fan is on the mesh again, and 8 s after the boot when maintenance ended in
@@ -35,13 +52,17 @@ Refusals (the node stays on the mesh): profile has no SSID; already in
 maintenance; HoloLifter only: the lift is moving; HoloFan only: a #HLFY
 test is running, the #HLFE sag meter is running, or the fan's Wi-Fi station
 could not be set up at boot ("Wi-Fi station not available").
+HoloFan 0.9.21 only: a held request is checked against those last three when
+it comes and again when it runs; any refusal at 20 s goes to the WCB that
+sent the held #HLZX.
 
 While in maintenance the HoloLifter's motor driver is disabled; its limit
 switches, e-stop and USB console keep running. The node is off the mesh:
 commands sent to it are lost, and WCBs mark it offline after about 55 s.
 
 Commands sent to the node after #HLZX in the same burst are not run, and are
-dropped when the node leaves the mesh. On return to the mesh the HoloLifter
+dropped when the node leaves the mesh (HoloFan 0.9.21: during a start-up
+hold they run). On return to the mesh the HoloLifter
 re-enables its motor driver, unless #HLOF or the console's "disable" had
 switched it off before (1.0.2; earlier versions always re-enabled it; not
 yet tried on a lift); if a move was commanded while it was away (for
