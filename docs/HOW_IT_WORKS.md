@@ -217,12 +217,13 @@ boot; a request that comes earlier waits, and the fan says so
 sent a few seconds after the fan was powered up was followed by an ESP
 restart, and the fan came back on the mesh without saying so. The same day
 it also restarted once on the mesh with no join, within about 12 s of a
-power-up. The cause is not proven. The likely one is the supply: the first seconds after power-up
-are already its busiest (the MCU starting up, the start-up clip at the
-power-up volume, the power-cycle count written to flash at 10 s), and a join
-adds Wi-Fi at 20 dBm on top. The 20 s hold keeps the join clear of all of
-that. Whether it stops the restarts is not yet tried on a fan; 0.9.21 also
-reports any restart by itself ("[fan] restarted (rst=N)").
+power-up. The cause is not proven. The likely one is the supply: the first
+seconds after power-up are already its busiest (the MCU starting up, the
+start-up clip at the power-up volume, the power-cycle count written to flash
+at 10 s), and a join adds Wi-Fi at 20 dBm on top. The 20 s hold keeps the
+join clear of all of that. Whether it stops the restarts is not yet tried
+on a fan; 0.9.21 also reports any restart by itself
+("[fan] restarted (rst=N)").
 
 `#HLFQ` reports the last reset reason (rst=9 is a brownout);
 docs/SERIAL_COMMANDS.md has the bench instruments.
