@@ -272,7 +272,11 @@ docs/MAINTENANCE_API.md.
                     HoloFan 0.9.21 only (not yet tried on a fan): in the
                     fan's first 20 s after a boot it is held, and the fan
                     says "[maint] starting up: joining profile <p> in <s> s",
-                    again after every command until the hold ends at 20 s
+                    again after every command until the hold ends at 20 s.
+                    A session a WCB's #HLZX started goes back to the mesh
+                    by itself when nobody uses it: "[maint] returning to
+                    mesh (no client came within 120 s)" or "... (no
+                    request for 10 min)" (docs/MAINTENANCE_API.md)
     #HLZQ           query (reply):
                     #HL:NODE id=.. name=.. reply=on|off ch=.. q=.. v2=<0|1> up=<0|1>
                              rx=.. rej=.. crc=.. dup=.. rt=.. gu=..

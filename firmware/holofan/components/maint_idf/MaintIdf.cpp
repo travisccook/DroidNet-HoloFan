@@ -39,6 +39,15 @@ static char               s_last[608] = "none";   // the last clip PUT/DELETE, f
 // task only; word-sized reads elsewhere (no atomics on the C2).
 static volatile uint32_t s_disc = 0;
 static volatile uint32_t s_reason = 0;
+// 0.9.21: connections the server accepted since it started, the uptime (ms)
+// of the last one, and whether a request body is being received (an OTA or
+// a clip PUT: one request on one connection, however long). Written by the
+// HTTP task only, read by the mesh task (word-sized, as s_disc). onOpen
+// stamps the time before it counts, so a count above 0 always comes with
+// its time.
+static volatile uint32_t s_opens = 0;
+static volatile uint32_t s_lastOpenMs = 0;
+static volatile bool     s_requestBusy = false;
 static constexpr const char* CLIPS_PREFIX = "/api/clips/";
 
 // Bench 2026-11-13 (0.9.12 and 0.9.16 builds, fan in the dome, RSSI -75 to
@@ -110,6 +119,20 @@ void ipString(char* out, size_t size) {
   snprintf(out, size, IPSTR, IP2STR(&ip.ip));
 }
 
+// httpd calls it once for each connection it accepts (httpd_sess_new).
+static esp_err_t onOpen(httpd_handle_t, int) {
+  s_lastOpenMs = (uint32_t)(esp_timer_get_time() / 1000);
+  s_opens = s_opens + 1;
+  return ESP_OK;
+}
+
+// Marks a request body as being received for as long as the handler runs,
+// whichever way it returns. The HTTP server runs one handler at a time.
+struct RequestBusy {
+  RequestBusy() { s_requestBusy = true; }
+  ~RequestBusy() { s_requestBusy = false; }
+};
+
 esp_err_t sendJson(httpd_req_t* r, const char* status, const char* body) {
   httpd_resp_set_status(r, status);
   httpd_resp_set_type(r, "application/json");
@@ -153,6 +176,7 @@ static bool refusedForUpload(httpd_req_t* r) {
 
 // Streams the raw request body into the inactive OTA slot.
 static esp_err_t handleOta(httpd_req_t* r) {
+  RequestBusy busy;                            // a mesh-entered session does not end under it (0.9.21)
   if (refusedForUpload(r)) return ESP_FAIL;   // body unread: close
   if (r->content_len == 0) return sendJson(r, "400 Bad Request", "{\"ok\":false,\"err\":\"length\"}");
   const esp_partition_t* part = esp_ota_get_next_update_partition(nullptr);
@@ -392,6 +416,7 @@ const esp_partition_t* stagingPartition() {
 static esp_err_t failPut(esp_err_t) { return ESP_FAIL; }
 
 static esp_err_t handleClipPut(httpd_req_t* r) {
+  RequestBusy busy;                            // as handleOta: a 128 MiB body can outlast the idle limit
   if (refusedForUpload(r)) return ESP_FAIL;   // body unread: close
   using fanlogic::ClipErr;
   char name[holofan::CLIP_NAME_MAX + 1];
@@ -462,6 +487,10 @@ size_t scratchSize() { return sizeof(s_scratch); }
 
 uint32_t wifiDisconnects() { return s_disc; }
 
+uint32_t clientOpens() { return s_opens; }
+uint32_t lastOpenMs() { return s_lastOpenMs; }
+bool requestBusy() { return s_requestBusy; }
+
 bool startServer(const char* node, const char* fw) {
   strncpy(s_node, node, sizeof(s_node) - 1);
   strncpy(s_fw, fw, sizeof(s_fw) - 1);
@@ -485,6 +514,9 @@ bool startServer(const char* node, const char* fw) {
   // Few sockets + LRU purge keep that memory bounded.
   cfg.max_open_sockets = 3;
   cfg.backlog_conn = 2;
+  s_opens = 0;                    // before the first accept: a session counts only its own clients
+  s_requestBusy = false;
+  cfg.open_fn = onOpen;
   if (httpd_start(&s_http, &cfg) != ESP_OK) { s_http = nullptr; return false; }
   static const httpd_uri_t uris[] = {
     {"/api/info", HTTP_GET, handleInfo, nullptr},

@@ -1,9 +1,16 @@
-// When maintenance may start (HoloFan 0.9.21). No maintenance join before
-// fan uptime 20 s: a Wi-Fi join at full power right after power-up (the
-// start-up clip playing, the power-cycle count still being written) is when
-// the fan's ESP32-C2 was seen to restart by itself. A request that comes
-// earlier is held and runs at 20 s; the fan stays on the mesh meanwhile and
-// answers commands. Header-only.
+// When maintenance may start, and when a session nobody uses ends (HoloFan
+// 0.9.21). Header-only.
+//
+// No maintenance join before fan uptime 20 s: a Wi-Fi join at full power
+// right after power-up (the start-up clip playing, the power-cycle count
+// still being written) is when the fan's ESP32-C2 was seen to restart by
+// itself. A request that comes earlier is held and runs at 20 s; the fan
+// stays on the mesh meanwhile and answers commands.
+//
+// A session a WCB started (#HLZX over the mesh) goes back to the mesh by
+// itself when nobody uses it (maintLeave): no client within 120 s of the
+// server starting, or no new connection for 10 min. Sessions the fan
+// started itself (console, three power cycles) keep no limit.
 #ifndef FANLOGIC_MAINT_START_H
 #define FANLOGIC_MAINT_START_H
 #include <stdint.h>
@@ -77,6 +84,50 @@ class MaintDefer {
   uint8_t profile_ = 0;
   uint8_t sender_ = 0;
 };
+
+// Why a mesh-entered session ends by itself (F3); NONE: it does not.
+enum class MaintLeave : uint8_t { NONE, NO_CLIENT, IDLE };
+
+// What maintLeave looks at, on the mesh task every loop. Times are the
+// fan's 32-bit millisecond uptime.
+struct MaintLeaveIn {
+  bool serving = false;           // SERVING, and the HTTP server started
+  bool fromMesh = false;          // a WCB started the session (#HLZX from another node)
+  bool uploadActive = false;      // a resumable upload session is running
+  bool requestBusy = false;       // a request body is being received (OTA, clip PUT)
+  uint32_t opensSinceServe = 0;   // TCP connections the server accepted since it started
+  uint32_t servingSince = 0;      // when the server started
+  uint32_t lastOpen = 0;          // the last accepted connection (read only when opensSinceServe > 0)
+  uint32_t lastBusy = 0;          // the last loop that saw uploadActive or requestBusy (servingSince if none)
+  uint32_t now = 0;
+};
+
+// A session that nobody uses goes back to the mesh: only one a WCB started,
+// only while serving, never while an upload or a request body runs.
+// NO_CLIENT: nothing connected within MAINT_NO_CLIENT_MS of the start.
+// IDLE: something connected, then no new connection for MAINT_IDLE_MS,
+// counted from the end of the last upload or request body if that is later
+// (an upload's chunks may all come over one kept-alive connection).
+// Unsigned differences throughout: right across the uptime wrap.
+inline MaintLeave maintLeave(const MaintLeaveIn& in) {
+  if (!in.serving || !in.fromMesh || in.uploadActive || in.requestBusy) return MaintLeave::NONE;
+  if (in.opensSinceServe == 0)
+    return (uint32_t)(in.now - in.servingSince) >= MAINT_NO_CLIENT_MS ? MaintLeave::NO_CLIENT : MaintLeave::NONE;
+  if ((uint32_t)(in.now - in.lastOpen) >= MAINT_IDLE_MS && (uint32_t)(in.now - in.lastBusy) >= MAINT_IDLE_MS)
+    return MaintLeave::IDLE;
+  return MaintLeave::NONE;
+}
+
+// The fan's line when maintenance ends. DroidNet reads any line containing
+// "returning to mesh": keep these texts exactly as they are.
+static_assert(MAINT_NO_CLIENT_MS == 120000 && MAINT_IDLE_MS == 600000, "maintReturnLine's texts name these limits");
+inline const char* maintReturnLine(MaintLeave why) {
+  switch (why) {
+    case MaintLeave::NO_CLIENT: return "[maint] returning to mesh (no client came within 120 s)";
+    case MaintLeave::IDLE: return "[maint] returning to mesh (no request for 10 min)";
+    default: return "[maint] returning to mesh";
+  }
+}
 
 }  // namespace fanlogic
 #endif

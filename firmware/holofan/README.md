@@ -12,8 +12,10 @@ the one wired first flash, updates arrive over Wi-Fi in maintenance mode
 new image must reach the mesh within 30 s or it rolls back by itself (since
 0.9.19: receive a frame from another node, so keep a WCB on and in range).
 Since 0.9.21 no maintenance join starts in the fan's first 20 s after a boot:
-an earlier request is held until then (lib/FanLogic/MaintStart.h,
-docs/MAINTENANCE_API.md).
+an earlier request is held until then; and a session a WCB's #HLZX started
+goes back to the mesh by itself when nobody uses it: no client within
+120 s, or no new connection for 10 min (lib/FanLogic/MaintStart.h,
+docs/MAINTENANCE_API.md). Neither is tried on a fan yet.
 
 ## Layout
 
@@ -152,6 +154,19 @@ the code is meant to do, not a result. Start with ./build.sh.
           0.9.21: a mesh #HLZX2 about 5 s after     "[maint] starting up: joining profile
           a power-up, then #HLFXget_setting         2 in .. s" at the WCB, again after the
           during the hold                           #HLFX; the fan joins at about 20 s
+    F13   0.9.21, through a WCB (ota_fan.sh's       about 120 s after the IP: "[maint]
+          wcbwatch.py path): #HLZX2, nobody         returning to mesh (no client came
+          connects                                  within 120 s)"; then #HLFS answers
+          #HLZX2, one curl /api/info, wait 180 s    /api/info still answers (a client
+                                                    that came keeps the session)
+          then no request for 10 min                "[maint] returning to mesh (no
+                                                    request for 10 min)"
+          a Sync, or an upload, that lasts more     completes; the fan stays in
+          than 2 min after the IP                   maintenance until its done
+          console "hl #HLZX2", nobody connects      still serving after 3 min (console
+                                                    and power-cycle sessions: no limit)
+          tools/bench/ota_fan.sh                    still OTAs (its 60 s poll covers a
+                                                    20 s hold plus the join)
 
 ## Safety rules in the code
 

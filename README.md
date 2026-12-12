@@ -381,6 +381,11 @@ power-cycle the fan three times in a row, each time on for 2 to 10 s. The
 fan leaves the mesh, joins your Wi-Fi and answers at http://holofan.local.
 Since 0.9.21 it waits until it has been on for 20 s first, and says so:
 "[maint] starting up: joining profile 1 in 12 s" (not yet tried on a fan).
+Also since 0.9.21 (not yet tried on a fan either), when `#HLZX` started
+it, the fan goes back to the mesh by itself if nothing connects to it
+within 2 minutes of joining, or if nothing new connects for 10 minutes
+after that, so start the update soon after it answers. Started with power
+cycles, it waits for you.
 
 **Keep a WCB switched on and in range while you update.** The new image must
 hear the mesh within 30 s of booting, or the fan rolls back to the previous

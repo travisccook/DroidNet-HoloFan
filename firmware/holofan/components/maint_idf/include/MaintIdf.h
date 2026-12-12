@@ -39,6 +39,13 @@ bool takeReboot();   // a verified OTA image is staged; reboot now
 // A resumable upload session (POST /api/upload) is in
 // prefill or sending: maintenance must hold (MaintFsm poll(..., hold)).
 bool uploadActive();
+// 0.9.21, for the end of a session nobody uses (fanlogic::maintLeave):
+// connections accepted since startServer() (read it before lastOpenMs()),
+// the fan's uptime in ms at the last one, and whether a request body is
+// being received (POST /api/ota, PUT /api/clips/<name>).
+uint32_t clientOpens();
+uint32_t lastOpenMs();
+bool requestBusy();
 
 // The fan's MCU link, provided by main (FanMcu) so this component does not
 // depend on the app. Without hooks the clip routes are not registered.

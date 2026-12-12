@@ -64,6 +64,12 @@ static uint8_t             s_storedCycles = 0;       // read once at boot
 static fanlogic::MaintDefer s_defer;
 static bool                s_deferSaid = false;      // this command already said "starting up"
 static bool                s_fromMesh = false;       // the session running was entered by a WCB (set only on entry)
+// 0.9.21: a session a WCB started that nobody uses goes back to the mesh
+// (fanlogic::maintLeave: no client in 120 s, or no new connection for 10 min).
+static uint32_t            s_servingSince = 0;       // the server's start (taken before startServer)
+static uint32_t            s_lastBusy = 0;           // the last loop that saw an upload or a request body
+static bool                s_serveFailed = false;    // startServer failed: the return is not "no client"
+static fanlogic::MaintLeave s_leaveWhy = fanlogic::MaintLeave::NONE;   // this session is ending by itself, and why
 // The hold must outlast the power-cycle count's CLEAR write (an NVS write at
 // uptime 10 s), with room to spare, so no join runs under it.
 static_assert(fanlogic::MAINT_EARLIEST_MS >= maint::PC_CLEAR_AFTER_MS + 5000,
@@ -439,12 +445,37 @@ static void maintVolumeLoop() {
   else if (v == fanlogic::MAINT_RESTORE_UNKNOWN) con("[maint] volume unmuted (it was not known before)");
 }
 
+// A session a WCB started, serving, that nobody uses: end it (0.9.21). The
+// FSM turns done() into RETURN_TO_MESH at the next poll.
+static void maintLeaveCheck() {
+  if (s_maint.state() != maint::State::SERVING || s_leaveWhy != fanlogic::MaintLeave::NONE) return;
+  fanlogic::MaintLeaveIn in;
+  in.serving = !s_serveFailed;
+  in.fromMesh = s_fromMesh;
+  in.uploadActive = maintidf::uploadActive();
+  in.requestBusy = maintidf::requestBusy();
+  in.opensSinceServe = maintidf::clientOpens();    // before lastOpenMs(): the HTTP task stamps the time first
+  in.lastOpen = maintidf::lastOpenMs();
+  in.now = nowMs();                                 // last: never before the open it is compared with
+  if (in.uploadActive || in.requestBusy) s_lastBusy = in.now;
+  in.servingSince = s_servingSince;
+  in.lastBusy = s_lastBusy;
+  fanlogic::MaintLeave why = fanlogic::maintLeave(in);
+  if (why == fanlogic::MaintLeave::NONE) return;
+  s_leaveWhy = why;
+  s_maint.done();
+}
+
 // Maintenance mode (docs/MAINTENANCE_API.md): leave the mesh, join profile p, serve the
-// HTTP API, return on done / no IP in 20 s / link down 20 s.
+// HTTP API, return on done / no IP in 20 s / link down 20 s; 0.9.21: a
+// session a WCB started also returns with no client in 120 s, or no new
+// connection for 10 min (maintLeaveCheck).
 static void maintLoop() {
   // An upload session holds maintenance through link loss.
   switch (s_maint.poll(nowMs(), maintidf::hasIp(), maintidf::uploadActive())) {
     case maint::Action::LEAVE_MESH_AND_JOIN:
+      s_leaveWhy = fanlogic::MaintLeave::NONE;
+      s_serveFailed = false;
       con("[maint] leaving mesh, joining profile %u (%s)", s_maint.profile(), s_cfg.profile[s_maint.profile() - 1].ssid);
       fanlogic::termRecordSetMaint(s_termRec, true);   // a restart from here on says ", in maintenance"
       s_node.suspend();
@@ -458,8 +489,11 @@ static void maintLoop() {
       }
       break;
     case maint::Action::START_SERVER: {
+      s_servingSince = nowMs();                     // startServer zeroes the connection count
+      s_lastBusy = s_servingSince;
       if (!maintidf::startServer(s_cfg.alias, HOLOFAN_VERSION)) {
         con("[maint] HTTP server failed to start; returning to mesh");
+        s_serveFailed = true;
         s_maint.done();
         break;
       }
@@ -470,7 +504,9 @@ static void maintLoop() {
       break;
     }
     case maint::Action::RETURN_TO_MESH:
-      con("[maint] returning to mesh");
+      con("%s", fanlogic::maintReturnLine(s_leaveWhy));   // DroidNet reads "returning to mesh"
+      s_leaveWhy = fanlogic::MaintLeave::NONE;
+      s_serveFailed = false;
       maintidf::stop();
       if (radioStart()) s_node.rejoin();   // retried from the mesh task's loop if it fails
       fanlogic::termRecordSetMaint(s_termRec, false);
@@ -480,6 +516,7 @@ static void maintLoop() {
       break;
   }
   if (maintidf::takeDone()) s_maint.done();
+  else maintLeaveCheck();
   if (maintidf::takeReboot()) {
     con("[maint] OTA image staged; rebooting");
     vTaskDelay(pdMS_TO_TICKS(300));                 // let the HTTP 200 leave

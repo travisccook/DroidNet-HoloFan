@@ -1,4 +1,5 @@
 #include <unity.h>
+#include <string.h>
 #include "MaintStart.h"
 
 using namespace fanlogic;
@@ -172,6 +173,164 @@ void test_take_before_start_up_ends_does_not_latch() {
   TEST_ASSERT_TRUE(d.held());
 }
 
+// ---- F3: a mesh-entered session nobody uses goes back to the mesh ----
+
+static constexpr uint32_t SERVE = 50000;               // the fan got its IP and the server started
+
+// A session a WCB started, serving, nothing connected yet, at its start.
+static MaintLeaveIn serving() {
+  MaintLeaveIn in;
+  in.serving = true;
+  in.fromMesh = true;
+  in.uploadActive = false;
+  in.requestBusy = false;
+  in.opensSinceServe = 0;
+  in.servingSince = SERVE;
+  in.lastOpen = 0;
+  in.lastBusy = SERVE;
+  in.now = SERVE;
+  return in;
+}
+
+static int leave(const MaintLeaveIn& in) { return (int)maintLeave(in); }
+
+void test_leave_none_at_the_start() {
+  TEST_ASSERT_EQUAL((int)MaintLeave::NONE, leave(serving()));
+}
+
+void test_no_client_within_120_s_returns() {
+  MaintLeaveIn in = serving();
+  in.now = SERVE + MAINT_NO_CLIENT_MS - 1;
+  TEST_ASSERT_EQUAL((int)MaintLeave::NONE, leave(in));
+  in.now = SERVE + MAINT_NO_CLIENT_MS;
+  TEST_ASSERT_EQUAL((int)MaintLeave::NO_CLIENT, leave(in));
+}
+
+// The dangerous direction: a Sync that has found the fan must not lose it
+// at 120 s.
+void test_a_client_that_connected_keeps_the_session_past_120_s() {
+  MaintLeaveIn in = serving();
+  in.opensSinceServe = 1;
+  in.lastOpen = SERVE + 10000;
+  in.now = SERVE + 180000;
+  TEST_ASSERT_EQUAL((int)MaintLeave::NONE, leave(in));
+}
+
+void test_no_new_connection_for_10_min_returns() {
+  MaintLeaveIn in = serving();
+  in.opensSinceServe = 3;
+  in.lastOpen = SERVE + 30000;
+  in.now = in.lastOpen + MAINT_IDLE_MS - 1;
+  TEST_ASSERT_EQUAL((int)MaintLeave::NONE, leave(in));
+  in.now = in.lastOpen + MAINT_IDLE_MS;
+  TEST_ASSERT_EQUAL((int)MaintLeave::IDLE, leave(in));
+}
+
+void test_not_serving_never_returns() {
+  MaintLeaveIn in = serving();
+  in.serving = false;                                  // joining, a failed server start, or on the mesh
+  in.now = SERVE + 3600000;
+  TEST_ASSERT_EQUAL((int)MaintLeave::NONE, leave(in));
+  in.opensSinceServe = 1;
+  in.lastOpen = SERVE;
+  TEST_ASSERT_EQUAL((int)MaintLeave::NONE, leave(in));
+}
+
+// The console ("mesh maint", "hl #HLZX") and three power cycles: no limit.
+void test_a_session_the_fan_started_itself_never_returns() {
+  MaintLeaveIn in = serving();
+  in.fromMesh = false;
+  in.now = SERVE + 3600000;
+  TEST_ASSERT_EQUAL((int)MaintLeave::NONE, leave(in));
+  in.opensSinceServe = 1;
+  in.lastOpen = SERVE;
+  TEST_ASSERT_EQUAL((int)MaintLeave::NONE, leave(in));
+}
+
+void test_an_upload_session_holds_it() {
+  MaintLeaveIn in = serving();
+  in.uploadActive = true;
+  in.now = SERVE + MAINT_NO_CLIENT_MS;
+  TEST_ASSERT_EQUAL((int)MaintLeave::NONE, leave(in));
+  in.opensSinceServe = 2;
+  in.lastOpen = SERVE + 1000;
+  in.now = in.lastOpen + MAINT_IDLE_MS + 60000;
+  TEST_ASSERT_EQUAL((int)MaintLeave::NONE, leave(in));
+}
+
+// An OTA (or a clip PUT) is one request on one connection, however long.
+void test_a_request_being_received_holds_it() {
+  MaintLeaveIn in = serving();
+  in.requestBusy = true;
+  in.opensSinceServe = 1;
+  in.lastOpen = SERVE + 1000;
+  in.now = in.lastOpen + MAINT_IDLE_MS + 60000;
+  TEST_ASSERT_EQUAL((int)MaintLeave::NONE, leave(in));
+}
+
+// DroidNet sends an upload's chunks on one kept-alive connection: an upload
+// longer than 10 min opens nothing new. The idle time counts from its end,
+// so the session does not end the moment the upload does, before the
+// client's next call.
+void test_idle_counts_from_the_end_of_an_upload_or_request() {
+  MaintLeaveIn in = serving();
+  in.opensSinceServe = 2;
+  in.lastOpen = SERVE + 5000;
+  in.lastBusy = SERVE + 905000;                        // a 15-minute upload just ended
+  in.now = in.lastBusy + 5;
+  TEST_ASSERT_EQUAL((int)MaintLeave::NONE, leave(in));
+  in.now = in.lastBusy + MAINT_IDLE_MS - 1;
+  TEST_ASSERT_EQUAL((int)MaintLeave::NONE, leave(in));
+  in.now = in.lastBusy + MAINT_IDLE_MS;
+  TEST_ASSERT_EQUAL((int)MaintLeave::IDLE, leave(in));
+}
+
+// ... and a new connection after the upload counts from itself.
+void test_idle_counts_from_the_later_of_open_and_busy() {
+  MaintLeaveIn in = serving();
+  in.opensSinceServe = 4;
+  in.lastBusy = SERVE + 100000;
+  in.lastOpen = SERVE + 200000;
+  in.now = in.lastOpen + MAINT_IDLE_MS - 1;
+  TEST_ASSERT_EQUAL((int)MaintLeave::NONE, leave(in));
+  in.now = in.lastOpen + MAINT_IDLE_MS;
+  TEST_ASSERT_EQUAL((int)MaintLeave::IDLE, leave(in));
+}
+
+// nowMs() is a 32-bit millisecond uptime: unsigned differences throughout.
+void test_no_client_across_the_uptime_wrap() {
+  MaintLeaveIn in = serving();
+  in.servingSince = 0xFFFFF000u;
+  in.lastBusy = in.servingSince;
+  in.now = in.servingSince + MAINT_NO_CLIENT_MS - 1;   // wrapped past 0
+  TEST_ASSERT_EQUAL((int)MaintLeave::NONE, leave(in));
+  in.now = in.servingSince + MAINT_NO_CLIENT_MS;
+  TEST_ASSERT_EQUAL((int)MaintLeave::NO_CLIENT, leave(in));
+}
+
+void test_idle_across_the_uptime_wrap() {
+  MaintLeaveIn in = serving();
+  in.servingSince = 0xFFFFF000u;
+  in.lastBusy = in.servingSince;
+  in.opensSinceServe = 1;
+  in.lastOpen = 0xFFFFFF00u;
+  in.now = in.lastOpen + MAINT_IDLE_MS - 1;
+  TEST_ASSERT_EQUAL((int)MaintLeave::NONE, leave(in));
+  in.now = in.lastOpen + MAINT_IDLE_MS;
+  TEST_ASSERT_EQUAL((int)MaintLeave::IDLE, leave(in));
+}
+
+// DroidNet reads these lines (any line containing "returning to mesh"):
+// the exact text is part of the contract.
+void test_return_lines() {
+  TEST_ASSERT_EQUAL_STRING("[maint] returning to mesh", maintReturnLine(MaintLeave::NONE));
+  TEST_ASSERT_EQUAL_STRING("[maint] returning to mesh (no client came within 120 s)",
+                           maintReturnLine(MaintLeave::NO_CLIENT));
+  TEST_ASSERT_EQUAL_STRING("[maint] returning to mesh (no request for 10 min)", maintReturnLine(MaintLeave::IDLE));
+  TEST_ASSERT_NOT_NULL(strstr(maintReturnLine(MaintLeave::NO_CLIENT), "returning to mesh"));
+  TEST_ASSERT_NOT_NULL(strstr(maintReturnLine(MaintLeave::IDLE), "returning to mesh"));
+}
+
 void test_constants() {
   TEST_ASSERT_EQUAL_UINT32(20000, MAINT_EARLIEST_MS);
   TEST_ASSERT_EQUAL_UINT32(120000, MAINT_NO_CLIENT_MS);
@@ -194,6 +353,19 @@ int main(int, char**) {
   RUN_TEST(test_start_up_is_a_one_time_latch_through_a_wrap);
   RUN_TEST(test_take_with_nothing_held_latches_start_up);
   RUN_TEST(test_take_before_start_up_ends_does_not_latch);
+  RUN_TEST(test_leave_none_at_the_start);
+  RUN_TEST(test_no_client_within_120_s_returns);
+  RUN_TEST(test_a_client_that_connected_keeps_the_session_past_120_s);
+  RUN_TEST(test_no_new_connection_for_10_min_returns);
+  RUN_TEST(test_not_serving_never_returns);
+  RUN_TEST(test_a_session_the_fan_started_itself_never_returns);
+  RUN_TEST(test_an_upload_session_holds_it);
+  RUN_TEST(test_a_request_being_received_holds_it);
+  RUN_TEST(test_idle_counts_from_the_end_of_an_upload_or_request);
+  RUN_TEST(test_idle_counts_from_the_later_of_open_and_busy);
+  RUN_TEST(test_no_client_across_the_uptime_wrap);
+  RUN_TEST(test_idle_across_the_uptime_wrap);
+  RUN_TEST(test_return_lines);
   RUN_TEST(test_constants);
   return UNITY_END();
 }

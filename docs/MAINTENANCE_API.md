@@ -77,14 +77,37 @@ The node returns to the mesh (3 boot announces, heartbeat, WDP adverts) on:
 - POST /api/done;
 - no IP address within 20 s of starting to join;
 - the Wi-Fi link down for 20 s while serving;
-- a power cycle.
+- a power cycle;
+- HoloFan 0.9.21 only: nobody using a session that a WCB started (below).
 
 HoloFan 0.9.21 only: a restart also ends maintenance, and the fan tells the
 WCB that last commanded it: "[fan] restarted (rst=N), in maintenance", or
 "[fan] restarted after an OTA or restart (rst=3)" after the reboot that ends
 an OTA (docs/SERIAL_COMMANDS.md). Not yet tried on a fan.
 
-There is no idle timeout.
+HoloFan 0.9.21 only (host-tested; not yet tried on a fan): a session that
+#HLZX from a WCB started goes back to the mesh by itself when nobody uses
+it, and says why, on the fan's console and on RTERM to that WCB:
+
+- no client connects within 120 s of the HTTP server starting (the fan got
+  its IP address):
+
+      [maint] returning to mesh (no client came within 120 s)
+
+- a client has connected, and then no new connection comes for 10 min:
+
+      [maint] returning to mesh (no request for 10 min)
+
+Neither happens while a resumable upload session runs (prefill or
+sending) or while a request body is being received (POST /api/ota, PUT
+/api/clips/<name>); the 10 min then count from its end. The fan counts
+TCP connections, not requests: a client that sends all its requests over
+one kept-alive connection must open a new connection at least every 10 min
+(DroidNet opens one for every call; an upload's chunks share one, and the
+upload session covers them). Both lines contain "returning to mesh", as
+every other return does. A session the fan started itself (its console's
+"mesh maint" or "hl #HLZX", or three power cycles) has no such limit, and
+neither has the HoloLifter: they end only as listed above.
 
 The node rejoins with the mesh settings it booted with (changed ones still
 wait for a reboot). If the mesh radio does not start on return, the node
