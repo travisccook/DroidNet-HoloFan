@@ -70,6 +70,15 @@ static_assert(fanlogic::LOUD_RESULT_MS >= 2 * (fanlogic::ACT_SETTLE_MAX_MS +
                                                fanlogic::VOLUME_READS * (fanlogic::SETTING_TIMEOUT_MS +
                                                                          fanlogic::QUERY_SETTLE_MAX_MS)) + 5000,
               "LOUD_RESULT_MS must cover setVolumeChecked");
+// 0.9.21: the WCB that last commanded the fan, kept like s_rec, so the next
+// boot can tell it "[fan] restarted (rst=N)" without waiting for a command.
+// Defined before s_rec and s_mv on purpose: the build lays .noinit out
+// last-defined first, so this lands after them, they keep the addresses
+// 0.9.20 gave them, and the OTA from 0.9.20 still puts the volume back. A
+// new .noinit record goes here too, above this one; check the .noinit
+// section in build/holofan.map after any change.
+static __NOINIT_ATTR fanlogic::TermRecord s_termRec;
+static_assert(fanlogic::TERM_TARGET_MAX == wcb::MAX_ID, "TermRecord targets are node ids");
 // The running #HLFY test, kept through a software reset (the brownout
 // handler resets in software; the C2 has no RTC memory, .noinit survives).
 static __NOINIT_ATTR fanlogic::LoudRecord s_rec;
@@ -77,10 +86,6 @@ static char                s_recLine[CON_LINE_MAX + 1];   // a reset report, sen
 // 0.9.12: the volume to put back after maintenance mode (volume 1 meanwhile),
 // kept like s_rec through the reboot that ends an OTA.
 static __NOINIT_ATTR fanlogic::MaintVolumeRecord s_mv;
-// 0.9.21: the WCB that last commanded the fan, kept like s_rec, so the next
-// boot can tell it "[fan] restarted (rst=N)" without waiting for a command.
-static __NOINIT_ATTR fanlogic::TermRecord s_termRec;
-static_assert(fanlogic::TERM_TARGET_MAX == wcb::MAX_ID, "TermRecord targets are node ids");
 static uint8_t             s_restartTo = 0;               // the WCB to tell, 0 = nothing to send
 static uint8_t             s_restartTries = 0;            // sendTerm attempts left
 static char                s_restartLine[CON_LINE_MAX + 1];
