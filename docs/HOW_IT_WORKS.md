@@ -397,3 +397,41 @@ task, before the lists of 2026-12-14 and the same after two of them (the
 30-entry list and the list with a maintenance session). It was not read in
 the boots of the 8- and 9-clip lists, the longest: the fan loses power each
 time the lift is lowered, so each list ran in a boot of its own.
+
+## 9. Playback timing (bench, HoloFan 0.9.20)
+
+Measured in one bench session on 2026-12-12, HoloFan 0.9.20 on the ESP,
+clips at 20 frames/s. Times come from the fan's replies logged at a WCB and
+from a 60 fps phone video; the video times may read 15-35 ms short.
+
+The MCU prints nothing when a clip ends: no line at any of 89 restarts in
+loop one or moves to the next clip in loop all. Every line it printed
+answered a command. get_playinfo shows the end (progress falls to 0, or
+the name changes), and its state stays "playing" in every reply, never
+idle.
+
+    total     whole seconds: floor((frames - 5) / 20) for all 13 clips
+              seen (4 for a 4.80 s clip)
+    progress  steps about once per 1.01 s
+    one play  about (frames - 4) / 20 s, 0.2-0.27 s shorter than
+              frames / 20
+    loop one  each restart leaves a sound gap of about 93 ms (p95 94 ms);
+              the picture stays lit
+    loop all  plays the clips in name order, which is the order of the
+              clip listing (s)
+
+Changing clips, 20 sends of each, median times from the send at the WCB:
+
+    #HLFT<NN>       picture about 0.41 s, sound about 0.75 s, the MCU's
+                    reply line about 0.85 s (p95 0.88 s). Seamless: 0 ms
+                    of black and 0 ms of silence. 1 in 20 was lost with
+                    no reply and no busy answer; the old clip played on
+    #HLFXt <name>   picture about 64 ms, sound about 381 ms; also 0 ms of
+                    black and 0 ms of silence; 20 of 20 ran
+
+Asking get_playinfo (as #HLFXget_playinfo) while a clip plays is not
+free. At 2 Hz the fan gave occasional "[mcu] busy" answers (its raw-line
+queue was full; 2-6 in a run of 2 or 3 minutes), and once the sound
+dropped out for 13.9 s while the picture stayed lit. At 4 Hz it answered
+at about 2.1 Hz and gave "[mcu] busy" to about half the asks (335 of
+720). Whether the asks caused the dropout was not settled.
