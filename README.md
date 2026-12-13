@@ -90,6 +90,8 @@ firmware/holofan/README.md ("0.9.19: not yet tried on a fan") pass; F2, F10,
 F11 and the console half of F12 are still untried, and F6 only with a
 listing under 1 KB.
 
+Firmware 0.9.22 (clip lists) has not yet run on a fan.
+
 ---
 
 ## You will need
@@ -336,6 +338,13 @@ Playback:
     #HLFN / #HLFR   next / previous clip
     #HLFL<O|A>      loop one clip / loop all
     #HLFC           re-read the clip list from the SD card
+    #HLFH<EE><SS><FFFF>...  slots played in turn, timed by the fan (0.9.22)
+    #HLFF           stop that list; the clip playing keeps looping (0.9.22)
+    #HLFI           ask what that list is doing (0.9.22)
+
+The last three are new in 0.9.22 and not yet tried on a fan. #HLFH and
+#HLFI answer with [list] lines to the WCB that sent them;
+docs/SERIAL_COMMANDS.md ("Clip lists") has the format.
 
 Sound and picture:
 
@@ -346,7 +355,7 @@ Sound and picture:
 
 Queries:
 
-    #HLFS  -> #HL:FAN st=<READY|NOMCU> idx=.. name=.. play=.. prog=.. total=.. br=.. vol=.. loop=.. sw=.. err=..
+    #HLFS  -> #HL:FAN st=<READY|NOMCU> idx=.. name=.. play=.. prog=.. total=.. br=.. vol=.. loop=.. sw=.. err=.. list=..
     #HLFD  -> #HL:FANDCIM n=<count> 1=<name> 2=<name> ...
 
 Replies are broadcasts, sent once. From inside a dome many never reach a WCB

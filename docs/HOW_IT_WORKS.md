@@ -227,3 +227,127 @@ on a fan; 0.9.21 also reports any restart by itself
 
 `#HLFQ` reports the last reset reason (rst=9 is a brownout);
 docs/SERIAL_COMMANDS.md has the bench instruments.
+
+## 8. Clip lists (HoloFan 0.9.22)
+
+HoloFan 0.9.22 plays a clip list by itself: one line, `#HLFH...`, gives
+each clip's slot and length in frames, and the fan changes clips on its own
+(docs/SERIAL_COMMANDS.md, "Clip lists"). This is built and host-tested but
+not yet tried on a fan. The measurements quoted here were made on our fan in
+a droid on 2026-12-12, before 0.9.22, with the `t` lines sent from outside
+the fan.
+
+Why the fan times the clips. The MCU prints nothing when a clip ends: in
+43 restarts and moves between files, in loop one and in loop all, it
+printed no line at all, and PlayInfo shows a change only when asked. What
+can be known is a clip's length: f frames at 20 a second (section 5); in
+loop one each play measured 0.2-0.27 s shorter than f / 20 s, close to
+(f - 4) / 20 s. The card listing holds names only, so the fan cannot work
+the lengths out; the controller that loaded the clips knows them and sends
+them in the start line.
+
+Timing. For entry k with f frames and the line's early value EE:
+
+    play_ms(k) = max(0, f x 50 - EE x 10)
+    due(k+1)   = sent(k) + play_ms(k)
+
+sent(k) is when the fan sent the `t` that the MCU confirmed for entry k (the
+first send when there were two, or when only PlayInfo saw the change: the
+next change then comes up to about 0.28 s early, never late). Each change
+is timed from the one before, never from the start, so errors do not add
+up. EE cuts each clip short so the next `t` lands before the old clip
+restarts. With EE = 60 a `t` should land about 0.4 s before the restart,
+and a second `t` (about 0.28 s after the first) still about 0.1 s before
+it; that is worked out from the measurements, not yet tried with a list.
+The cost is about 0.4 s off the end of each clip.
+
+Confirm, resend, check. A `t` makes the MCU print "mculog:play file.": on
+2026-12-12 about 168 ms after the send (95% within 204 ms, with the mesh
+hop), and the picture changed with no black frame and no silence. One
+`#HLFT` in 20 was lost inside the fan, with no line. So the fan waits up to
+250 ms for the reply, then 30 ms more, and sends the same `t` once more only
+if the MCU has sent no byte at all since the first: a silent MCU is not busy
+talking, and one that is talking may drop a line sent into it (section 3).
+The UART is not emptied between the two sends, so a reply that comes late
+for the first still counts. With still no reply, the MCU settles and one
+PlayInfo read decides: the entry's clip (by its full name) means the change
+happened; anything else means it was missed, and the next entry goes 1 s
+later. Three misses in a row end the list.
+
+Loop one is the safety net. When a change is late or lost, loop one makes
+the MCU restart the old clip, still lit, with a gap of about 93 ms in the
+hum (measured), instead of moving to the next file on the card; in loop all
+one such move showed 2.3 s of black. The fan's own idea of the loop mode can
+be stale (a remote or Bluetooth can change it unseen until the next settings
+read), so the fan sends `i` once per start, right after entry 1's change.
+Loop all seen at a later settings read ends the list (why=taken).
+
+The hush. The fan's other work with the MCU can hold the link for 0.1 to
+3 s, and the MCU drops a line sent while it is busy. So before each change
+an exchange starts only if it will be over before the change is due: now
+plus its room no later than the due time. Whatever does not fit waits until
+after the change, in its order.
+
+    EXCHANGE                                       ROOM     WHY
+    ---------------------------------------------  -------  -----------------------------
+    heartbeat (pin samples, GPIO3 pulse)           300 ms   about 100 ms of busy-wait
+    an action the fan queued itself (a person's    800 ms   one line and its 300 ms
+    action ends the list instead)                           settle
+    PlayInfo poll                                  1.5 s    300 ms wait, then 1 s of
+                                                            settle when it gets no answer
+    settings read (no Bluetooth switch while a     1.6 s    400 ms wait, then 1 s of
+    list runs)                                              settle
+    raw get_setting or get_playinfo                2.4 s    2 s when the MCU does not
+                                                            answer
+    raw s or md5; a catalog refresh, slot play     4.5 s    a long reply and up to 3 s
+    or Bluetooth switch the fan queued itself;              of settle
+    the first settings read after a clip lease
+    (it also puts the volume, loop mode and
+    brightness back)
+
+A heartbeat that waited runs right after the change, so clips shorter than
+its room never starve it. The Bluetooth switch that a settings read can
+start waits until the list ends. Inside the hush only the change itself
+runs, and the one doubt read below.
+
+What a person's command does. Every command reaches the fan through a WCB,
+so it cannot tell a person from the controller that started the list. Any
+fan command but a read ends the list the moment the mesh task receives it,
+before it is queued (the table in docs/SERIAL_COMMANDS.md). The MCU task
+checks that the list is still the live one before every list `t`, so a
+command that ended the list is never followed by one, even when it arrives
+during a change. Changes behind the fan's back (the MCU's own buttons or
+remote, Bluetooth) show only in PlayInfo. One reading, at least 1 s after a
+change, that names another clip or says not playing is a doubt: the fan
+reads again at once if a PlayInfo read fits before the change, or else
+once with no settle, up to 0.5 s before it. A second disagreeing answer, or
+none, ends the list (why=taken), and no list `t` goes out on an open doubt,
+so the list never plays over what may be a person's choice.
+
+The record across a reset. The list's entries, names, entry playing and lap
+live in a 624-byte record in RAM that keeps its bytes through an ESP reset
+(.noinit; the C2 has no RTC memory). A magic number and a CRC-32 reject what
+a power-up leaves there. The record is sealed again after each change, so a
+reset in the middle of a change leaves it one entry behind. An ESP reset
+does not restart the MCU, which goes on playing, so after a reset that is
+not a power-on the fan resumes if the MCU, in loop one, plays the current
+entry's clip or the next one's. The ESP's clock has restarted, so the time
+already played comes from PlayInfo's progress p, in whole steps that
+measured 0.99 a second, and the fan assumes the most: the next change is
+due at t_ask + max(0, play_ms - (p + 1) x 1011 ms), t_ask being when the
+get_playinfo line went out. A clip may end up to about 1 s early and never
+replays its start. A power-on never resumes a list, but it may be the ESP's
+alone (a deep supply dip, the relay still on, the MCU still playing), so the
+fan tells the starter which it found (why=power, mcu=same or new). The
+record sits after the 0.9.20 and 0.9.21 records in RAM, so an OTA from
+0.9.21 keeps those where they were (checked in build/holofan.map: their
+addresses did not move).
+
+Memory and stacks. The 0.9.22 build has 952 bytes more static RAM than
+0.9.21 (the record, the list's mailbox and runner, and a ring of 4 report
+lines), none of it on the heap, and its image is 846,112 bytes of the
+983,040-byte OTA slot. The list's work with the MCU runs on the MCU task,
+whose stack is 4,608 bytes (at most 3.0 KB used on the bench in 0.9.18,
+before lists); a change's reads put 1 KB reply buffers on it, as the
+PlayInfo poll always has. `#HLFQ` reports both tasks' stack high-water marks
+(hwm=) so they can be checked on a fan; not yet measured.

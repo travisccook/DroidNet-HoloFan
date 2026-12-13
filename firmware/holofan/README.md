@@ -168,6 +168,62 @@ the code is meant to do, not a result. Start with ./build.sh.
           tools/bench/ota_fan.sh                    still OTAs (its 60 s poll covers a
                                                     20 s hold plus the join)
 
+## 0.9.22: not yet tried on a fan
+
+0.9.22 (clip lists: #HLFH, #HLFF, #HLFI and the [list] lines;
+docs/SERIAL_COMMANDS.md, "Clip lists") has passed the native tests and
+builds with ESP-IDF. It has not run on a fan. The EXPECT column is what the
+code is meant to do, not a result. Start with an OTA (F1): the boot line
+says HoloFan 0.9.22, and the volume comes back after the OTA's reboot (the
+0.9.21 records in RAM survived). Then a Sync, so DroidNet Signal Booster
+records the new version. The fan is node 16. L3-L5 and L9 need a controller
+that starts lists on the fan: the show control of DroidNet Signal Booster
+("the show" and "the Booster" below).
+
+    STEP  WHAT                                      EXPECT
+    ----  ----------------------------------------  ----------------------------------------
+    L1    #HLFQ, then #HLFS                         note hwm=<mcu>/<mesh>: under about 512
+                                                    bytes free on the MCU task means its
+                                                    stack grows by 512; #HLFS ends list=-
+    L2    ;w16,#HLFH60 plus two entries, typed      [list] started, then a [list] clip per
+          on a WCB; then #HLFI, #HLFS and #HLFF     change with try=1 and ms= under 280;
+                                                    #HLFI answers playing ...; #HLFS shows
+                                                    list=<p>/2; #HLFF gives ended
+                                                    why=#HLFF and the clip keeps looping
+    L3    two real lists started by the show,       count clean changes, old-clip
+          filmed, at least 2 laps each (about       restarts, try=2, missed lines and any
+          40-60 minutes in all)                     list that stops by itself; compare
+                                                    with a film of the same lists timed by
+                                                    the Booster; note late= and ms=
+    L4    a person wins: a clip play and a volume   each ends the list (ended why=#HLFT,
+          change from the Booster, and              why=#HLFV, ...); the Booster's show
+          ;w16,#HLFT05 typed on another WCB         follows
+    L5    restart the Booster that started the      the hologram keeps rotating; the
+          list, mid-list                            Booster shows the list again within
+                                                    about 10 s (it asks #HLFI)
+    L6    lower the lift, and STOP, mid-list        no [list] line (both chips lose power)
+          a list with a clip past the 32nd file     it plays (a list does not use the
+          on the card                               32-name catalog)
+    L7    a 30-entry test list through a WCB        started n=30 (whether a WCB passes a
+          (;w16, plus 187 characters)               192-character line is untried)
+    L8    every "[fan] restarted" during the        resumed or ended why=reset follows
+          lists above                               each; read hwm= again at the end
+    L9    maintenance during a list: power the      "[maint] starting up: joining profile
+          fan up with a list (the show, from a      2 in <s> s", and the list's clip lines
+          lowered lift); in the fan's first 20 s    go on. At uptime 20 s "[list] ended
+          send ;w16,#HLZX2                          id=<id> why=maintenance pos=<p>/<n>
+                                                    lap=<l>" reaches the WCB before the
+                                                    fan goes quiet; the session returns to
+                                                    the mesh by itself (no client within
+                                                    120 s)
+          with one Wi-Fi profile p not set:         "[maint] refused: profile not set";
+          #HLZX<p> during a list (both set: skip    the list goes on
+          it; never clear a profile on a droid
+          to make it)
+    L10   every step above passed                   release/manifest.json
+                                                    tested_on_hardware: true; publish
+                                                    0.9.22
+
 ## Safety rules in the code
 
 - `v` (SD card format) goes to the MCU only through the maintenance API's

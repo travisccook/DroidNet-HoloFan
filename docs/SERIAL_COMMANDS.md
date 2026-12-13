@@ -93,9 +93,18 @@ Playback (silent):
                     body, so Bluetooth may be how the audio reaches it; if
                     the fan is silent with Bluetooth off, send #HLFA1
 
+Clip lists (HoloFan 0.9.22, not yet tried on a fan; section "Clip lists"
+below):
+
+    #HLFH<EE><SS><FFFF>...  play a list of slots, round and round, timed
+                    by the fan from each clip's frame count; [list] lines
+                    answer
+    #HLFF           stop the list; the clip playing keeps looping
+    #HLFI           what the list is doing: one [list] line back
+
 Queries (reply, from the fan's cached state; never waits on the MCU):
 
-    #HLFS -> #HL:FAN st=<READY|NOMCU> idx=.. name=.. play=.. prog=.. total=.. br=.. vol=.. loop=.. sw=.. err=..
+    #HLFS -> #HL:FAN st=<READY|NOMCU> idx=.. name=.. play=.. prog=.. total=.. br=.. vol=.. loop=.. sw=.. err=.. list=..
              st     READY, or NOMCU when the LED/SD MCU does not answer (playback
                     commands are then dropped; the fan keeps retrying every 10 s)
              idx    catalog index of the clip playing (0 = not in the catalog)
@@ -108,20 +117,28 @@ Queries (reply, from the fan's cached state; never waits on the MCU):
              err    result of the last action: none, nomcu, badindex,
                     noslot, badlevel, badname, txfail, timeout, nouart (UART1
                     to the MCU never came up)
+             list   <p>/<n> while a clip list plays: the entry playing and
+                    the list's entries; - otherwise, also while a list
+                    waits or starts (HoloFan 0.9.22, not yet tried on a fan)
     #HLFD -> #HL:FANDCIM n=<count> 1=<name> 2=<name> ...
              n is the full count; names that do not fit one mesh command
              (187 chars) are left off the end. Up to 32 clips are kept.
 
 Diagnostics (bench):
 
-    #HLFQ -> #HL:FANDIAG st=.. rxb=.. tx=.. tries=.. ans=.. rx5=.. sync18=.. rst=.. chg=.. v0=.. txp=.. last=..
+    #HLFQ -> #HL:FANDIAG st=.. rxb=.. tx=.. tries=.. ans=.. rx5=.. sync18=.. rst=.. chg=.. v0=.. txp=.. hwm=.. last=..
              MCU link counters: rxb bytes from the MCU (0 = it never
              answered), tx lines sent, tries get_setting attempts, rst the
              ESP's last reset reason (1 power-on, 3 software, 9 brownout),
              chg the changes nobody commanded (0.9.8, see below), v0 the
              volume the MCU reported at the first connect (0.9.8; 0 = not
              read), txp the mesh TX power in dBm (0.9.10; 8 = the
-             default), last the last bytes received
+             default), hwm <mcu>/<mesh>: the stack high-water marks of
+             the MCU task and the mesh task, in bytes (the least free
+             stack each has had since boot, read once a second; HoloFan
+             0.9.22, not yet tried on a fan; it can cut up to 14
+             characters off the end of a long last=), last the last bytes
+             received
     Unsolicited RTERM lines (0.9.8), sent to the WCB that last sent an
              #HLF/#HLZ command:
              "[fan] MCU at connect: ble on, loop all, br 2, vol 3, angle
@@ -161,7 +178,12 @@ Diagnostics (bench):
              playback commands pass (never v, u, w or y). 0.9.19 (not
              yet tried on a fan): a ^ in the reply is shown as \x5e, and
              a line that is too long or has a fourth argument gets
-             "[mcu] refused ..." instead of being cut short
+             "[mcu] refused ..." instead of being cut short. HoloFan
+             0.9.22 (not yet tried on a fan): a line that may change
+             something (anything but get_setting, get_playinfo, s and
+             md5) ends a clip list first (why=#HLFX); a query leaves it
+             running and waits until it fits before the list's next
+             change
     #HLFY<r><s>     bench test (HoloFan 0.9.4): volume 3 for s
              seconds (10-300) with the ESP's radio on (r=1), fully off
              (r=0: ESP-NOW and Wi-Fi stopped, no receive or transmit
@@ -258,6 +280,260 @@ The fan's console is UART0 on its programming header (115200): the same
 `help` (firmware/holofan/README.md). Maintenance mode (#HLZX):
 docs/MAINTENANCE_API.md.
 
+## Clip lists: #HLFH, #HLFF, #HLFI (HoloFan 0.9.22)
+
+HoloFan 0.9.22, not yet tried on a fan: everything in this section has
+passed the native tests and builds with ESP-IDF, but has not run on a fan.
+
+A clip list is a row of slots that the fan plays one after another, round
+and round, until something ends it. The fan times each change itself, from
+the frame count the list gives for each clip, because the MCU prints nothing
+when a clip ends (docs/HOW_IT_WORKS.md, section 8). One list at a time.
+
+Start a list:
+
+    #HLFH<EE><SS><FFFF>...
+           EE     how early each clip is cut: 00-99 hundredths of a second
+           SS     a slot, 00-99, always two digits; slots may repeat
+           FFFF   that clip's length in frames (20 a second), four digits,
+                  0020-9999
+           1 to 30 entries <SS><FFFF>, digits only, nothing between them
+
+    ;w16,#HLFH60030120070400     slot 03 (120 frames), slot 07 (400
+                                 frames), slot 03 again, and so on
+
+The command must be the whole line: at most 187 characters (#HLFH, EE and
+30 entries), the longest mesh command. An odd digit count, no entry or more
+than 30, a frame count under 20 (the MCU never lists such clips,
+docs/HOW_IT_WORKS.md section 4), any other character, a space or trailing
+text make it an unknown line: silent on the mesh, logged on the fan's
+console. Trailing spaces, CR and LF are stripped first, as from every line.
+Through a WCB the serial line is `;w16,` plus the command, up to 192
+characters; whether a WCB passes a line that long is not yet tried.
+
+The list id is the CRC-32 (zlib's crc32) of the text after #HLFH as
+received, written as 8 lowercase hex digits; every [list] line carries it.
+In Python: `format(zlib.crc32(line[5:].encode()) & 0xFFFFFFFF, "08x")`. The
+example above has id 23e8f781.
+
+What the fan does with a start:
+
+1. The same id as the list playing: nothing changes, and the sender gets
+   [list] already. The same id as a list still waiting or starting: nothing
+   changes, and the sender gets [list] waiting.
+2. Another id: a list running ends (why=#HLFH, to its own starter). The
+   node that sent the new #HLFH is the list's starter: every [list] line of
+   the list goes to it, whoever sends the fan commands later.
+3. The MCU is not READY (just powered up, or NOMCU): the starter gets
+   [list] waiting at once, and the list starts if the fan is READY within
+   10 s; if not, [list] refused why=nomcu.
+4. A #HLFY, #HLFE or #HLFJ test is running, the fan is in maintenance, or
+   its command queue is full: [list] refused why=busy.
+5. The names: one card listing (`s`, read as #HLFT reads it), and for each
+   distinct slot the first clip whose name starts with SS- or SS_ (exactly
+   two digits), the rule #HLFT uses. If a slot is still missing, one more
+   listing, read until the MCU has been quiet for 1 s. A slot missing from
+   both is skipped: its entries are dropped, and started names it in skip=.
+   The names are kept whole in a pool of 512 bytes (each name takes its
+   length plus one). No answer to the first listing: refused why=timeout;
+   names over 512 bytes: refused why=names; no slot found: refused
+   why=noslot. After any refused, the fan plays on as it was.
+6. [list] started, then entry 1's change at once, then `i` (loop one),
+   once per start, after entry 1's change has settled. Positions count from
+   1 over the entries kept.
+
+Each change: the fan sends `t <name>` (no card listing: it kept the name)
+and waits up to 250 ms, then 30 ms more, for the MCU's "play file" reply.
+With no reply, and no byte from the MCU since the send, it sends the same
+`t` once more and waits up to 250 ms (try=2); an MCU that is sending
+something else gets no second `t`. Still no reply: the MCU settles, then
+the fan reads PlayInfo once. If it names the entry's clip, the change
+happened (conf=playinfo). Anything else, or no answer, and the change is
+missed: the clip before keeps looping in loop one, the starter gets [list]
+missed, and the next entry follows 1 s later. Three misses in a row end the
+list (why=failed). A missed entry is tried again on the next lap.
+
+Timing: entry k+1's `t` goes play_ms(k) after the first `t` of entry k's
+confirmed change.
+
+    play_ms = max(0, FFFF x 50 - EE x 10) ms
+
+With EE 60, the change after a 120-frame clip goes 5.4 s after that clip's
+first `t`. A change that is already due when the fan is free goes at once.
+After the last entry the list goes on with the first, one lap more (laps
+count from 1 and stop at 65535). Between changes, the fan's other work with
+the MCU (the heartbeat, its PlayInfo and settings reads, a raw query) starts
+only when it will be over before the next change is due
+(docs/HOW_IT_WORKS.md, section 8).
+
+Stop the list:
+
+    #HLFF   the list ends (why=#HLFF); nothing goes to the MCU, so the clip
+            playing keeps looping in loop one. No list: nothing happens
+
+Ask what the list is doing:
+
+    #HLFI   one [list] line back to the node that asked (not the starter),
+            from the fan's own state, with no MCU traffic:
+            playing id=<id> pos=<p>/<n> lap=<l> slot=<SS> next=<ms> e=<EE> slots=<SS...>
+                    a list plays (one of its clips has been confirmed)
+            starting id=<id>
+                    a list waits for the MCU, reads the card, or waits for
+                    its first confirmed clip
+            none id=<id|-> last=<reason|->
+                    no list: the last start the fan took since its last
+                    boot, and how it ended (last=refused: it was refused);
+                    id=- last=- when there was none
+
+The [list] lines are RTERM lines, like #HLFX's replies: a WCB prints them
+on its USB as `[TERM:16][list] ...`. Every line of a list goes to its
+starter; #HLFI's answer goes to the node that asked, and already or waiting
+to the sender of the repeated start. The fan also prints each line on its
+console (UART0). A line is one RTERM frame, sent up to 3 times while the
+send fails. Up to 4 lines wait while the fan is off the mesh (after a
+reset, until the mesh is up); a fifth drops the oldest. A line can be lost,
+so ask #HLFI when one is missing. The keys always come in this order, with
+one space between fields, and no line is longer than 160 characters (the
+longest, playing with 30 slots, has 138).
+
+    [list] started id=<id> n=<n> e=<EE> skip=<SS...|->
+    [list] waiting id=<id>
+    [list] already id=<id> pos=<p>/<n> lap=<l>
+    [list] refused id=<id> why=<busy|nomcu|timeout|names|noslot>
+    [list] clip id=<id> pos=<p>/<n> lap=<l> slot=<SS> try=<1|2> conf=<reply|playinfo> ms=<ms> late=<ms>
+    [list] missed id=<id> pos=<p>/<n> lap=<l> slot=<SS> ms=<ms> late=<ms>
+    [list] ended id=<id> why=<reason> pos=<p>/<n> lap=<l>[ mcu=<same|new|->]
+    [list] resumed id=<id> pos=<p>/<n> lap=<l> slot=<SS> next=<ms>
+
+    started  the names are read; sent before entry 1's change
+    waiting  the start waits for the MCU (up to 10 s), or a repeat of a
+             start that is still waiting or starting
+    already  a repeat of the list playing; nothing changed
+    refused  the list did not start; the fan plays on as before
+    clip     entry p now plays
+    missed   entry p's change was not seen; the clip before keeps looping
+             and the next entry is due 1 s later
+    ended    the list ended; the fan changes no more clips for it
+    resumed  after an ESP reset the fan picked the list up again
+
+    id       the list id (above)
+    n        the entries kept after the names were read (1-30)
+    e        the start's EE
+    skip     the slots with no clip on the card, each once, in list order;
+             - when none
+    pos      <p>/<n>: the entry playing, counted over the kept entries.
+             In ended, 0/<n> lap=0 means none had played (n is then the
+             start's number of entries)
+    lap      1 to 65535 (it stays at 65535)
+    slot     the entry's slot
+    try      1: the reply came within 280 ms of the first t; 2: a second t
+             went out (the reply may be for either)
+    conf     reply (the MCU's "play file") or playinfo (PlayInfo named the
+             clip)
+    ms       from the last t sent to its reply, or to PlayInfo's answer;
+             at most 9999
+    late     how long after its due time the first t went (0 for entry 1
+             of a start); at most 9999
+    next     ms until the next change is due (0: due now, or being sent)
+    slots    every kept entry's slot, in order
+    why      why the list ended (below)
+    mcu      after why=power only (section "Reset and power-on" below)
+
+For each list: waiting lines, then refused or started, then the clip and
+missed lines in position order, then at most one ended. resumed comes only
+after an ESP reset, before any further clip or missed line.
+
+Typed on a WCB, then what the WCB prints (the format; the numbers are made
+up):
+
+    ;w16,#HLFH60030120070400
+    [TERM:16][list] started id=23e8f781 n=2 e=60 skip=-
+    [TERM:16][list] clip id=23e8f781 pos=1/2 lap=1 slot=03 try=1 conf=reply ms=171 late=0
+    [TERM:16][list] clip id=23e8f781 pos=2/2 lap=1 slot=07 try=1 conf=reply ms=166 late=2
+    [TERM:16][list] clip id=23e8f781 pos=1/2 lap=2 slot=03 try=1 conf=reply ms=169 late=1
+    ;w16,#HLFF
+    [TERM:16][list] ended id=23e8f781 why=#HLFF pos=1/2 lap=2
+
+End reasons, why= in ended and last= in none:
+
+    #HLFT #HLFG #HLFN #HLFR #HLFP #HLFLA #HLFLO #HLFW0 #HLFW1 #HLFB #HLFV
+    #HLFA #HLFK #HLFO #HLFC #HLFY #HLFE #HLFJ
+                 that command ended it (each action has its own token)
+    #HLFX        a raw #HLFX line, or a console mcu line, that may change
+                 something
+    #HLFF        the stop command
+    #HLFH        another list replaced it
+    upload       a clip lease: an upload, delete or format
+    maintenance  the fan left the mesh for maintenance
+    taken        the MCU showed another clip, not playing, or loop all,
+                 behind the fan's back (below)
+    nomcu        the fan went NOMCU
+    failed       three changes missed in a row
+    reset        an ESP reset the list could not resume from
+    power        a power-on found the list in RAM (below)
+    refused      in none's last= only: the last start was refused
+
+taken: two PlayInfo readings in a row, each at least 1 s after a change,
+name a clip other than the entry's (by its full name) or say it is not
+playing; or the first such reading (a doubt) is not cleared by one more
+read before the next change; or a settings read finds loop all. No list
+`t` goes out while a doubt is open, so the list never plays over what may
+be a person's choice.
+
+The fan's power going off (the HoloLifter's relay: STOP, a lowering) ends
+a list with no line: both chips lose power.
+
+What ends a list: any fan command but a read ends the list the moment it
+arrives, before the command runs. The fan cannot tell a person from the
+controller that started the list. No list `t` ever follows a command that
+ended the list, even one that arrives during a change.
+
+    COMMAND                                     THE LIST
+    ------------------------------------------  -------------------------------
+    any #HLF action: #HLFT #HLFG #HLFN #HLFR    ends (why=<the command>), then
+    #HLFP #HLFLA #HLFLO #HLFW0 #HLFW1 #HLFB     the command runs
+    #HLFV #HLFA #HLFK #HLFO #HLFC #HLFY #HLFE
+    #HLFJ
+    #HLFX<line> that may change something       ends (why=#HLFX), then the
+    (anything but get_setting, get_playinfo,    line goes to the MCU
+    s and md5), and the console's mcu <line>
+    the same
+    #HLFF                                       ends (why=#HLFF); nothing else
+    #HLFH with another id                       ends (why=#HLFH); the new list
+                                                starts
+    #HLFH with the same id                      goes on (already or waiting)
+    leaving the mesh for maintenance (#HLZX,    ends (why=maintenance) as the
+    the console's mesh maint, three power       fan leaves the mesh; the ended
+    cycles)                                     line goes out first. A held or
+                                                refused #HLZX leaves it running
+    a clip lease (upload, delete, format)       ends (why=upload)
+    #HLFS #HLFD #HLFQ #HLFI; #HLZ lines other   goes on; no MCU work
+    than #HLZX; #HLF1 and #HLF0 (ignored, as
+    before)
+    #HLFX get_setting, get_playinfo, s or md5   goes on; the read waits until
+    (or the console's mcu with one of them)     it fits before the next change
+
+Reset and power-on: the list (its entries, names, the entry playing and
+the lap) is kept in RAM that survives an ESP reset, but not a power-up.
+
+    after an ESP reset         the fan waits for the MCU (up to 10 s) and
+    (not a power-on)           reads PlayInfo. If the MCU is in loop one
+                               and plays the current entry's clip or the
+                               next one's: [list] resumed ... next=<ms>,
+                               the next change timed from PlayInfo's
+                               progress (a clip may end up to about 1 s
+                               early). Anything else: [list] ended ...
+                               why=reset
+    after a power-on with      the fan never resumes. It reads the MCU,
+    the list still in RAM      then sends [list] ended ... why=power ...
+    (an ESP-only power-on      mcu=same: the MCU is in loop one and plays
+    reset, or a very short     the list's current or next clip (only the
+    cut)                       ESP restarted); mcu=new: anything else;
+                               mcu=-: the MCU did not answer
+
+These lines go to the list's starter once the mesh is up. A command that
+ends the list first wins. The fan never starts a list by itself.
+
 ## Node commands: #HLZ (both nodes)
 
     #HLZP<0|1>      query replies off / on (broadcast; default on)    saved, live
@@ -313,6 +589,11 @@ fan"): holes 3 and 4 at 115200 baud. `help` prints:
 The `mesh ...` settings are the same as on the HoloLifter's USB console; the
 mesh password, MAC octets, channel and peer floor can only be set here, never
 over the mesh.
+
+HoloFan 0.9.22 (not yet tried on a fan): an `mcu` line that may change
+something (anything but get_setting, get_playinfo, s and md5) ends a clip
+list (why=#HLFX), as the same line through #HLFX does. A list started with
+`hl #HLFH...` prints its [list] lines on the console.
 
 Bench and diagnostics only: #HLFY, #HLFE, #HLFJ and #HLFK. They exist to
 measure the fan.
