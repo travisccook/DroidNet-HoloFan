@@ -26,6 +26,8 @@ struct Status {
   bool     loopAll = true;       // true = all, false = one
   int8_t   switcher = -1;        // 1 on, 0 off, -1 unknown (the MCU never reports it)
   char     err[16] = "none";     // result of the last action
+  uint8_t  listPos = 0;          // clip list position, 1-based over kept entries; 0 = no list playing
+  uint8_t  listCount = 0;        // the list's kept entries; 0 = no list playing
 };
 
 struct CatalogEntry {

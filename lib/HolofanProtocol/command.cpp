@@ -116,12 +116,14 @@ static const char* playStr(Play p) {
 }
 
 int formatStatus(const Status& s, char* out, size_t outSize) {
+  char list[8] = "-";   // "<pos>/<n>" while a list plays (at most "255/255"), else "-"
+  if (s.listPos >= 1 && s.listCount >= 1) snprintf(list, sizeof(list), "%u/%u", (unsigned)s.listPos, (unsigned)s.listCount);
   int n = snprintf(out, outSize,
-    "#HL:FAN st=%s idx=%d name=%s play=%s prog=%d total=%d br=%d vol=%d loop=%s sw=%s err=%s",
+    "#HL:FAN st=%s idx=%d name=%s play=%s prog=%d total=%d br=%d vol=%d loop=%s sw=%s err=%s list=%s",
     s.state == FanState::READY ? "READY" : "NOMCU", s.fileIndex,
     s.fileName[0] ? s.fileName : "-", playStr(s.play),
     s.progress, s.total, s.brightness, s.volume,
-    s.loopAll ? "all" : "one", s.switcher < 0 ? "?" : (s.switcher ? "on" : "off"), s.err);
+    s.loopAll ? "all" : "one", s.switcher < 0 ? "?" : (s.switcher ? "on" : "off"), s.err, list);
   return (n < 0 || (size_t)n >= outSize) ? -1 : n;
 }
 

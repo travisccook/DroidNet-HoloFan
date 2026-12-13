@@ -18,7 +18,7 @@ void test_ready_line() {
   int n = formatStatus(s, out, sizeof(out));
   TEST_ASSERT_GREATER_THAN(0, n);
   TEST_ASSERT_EQUAL_STRING(
-    "#HL:FAN st=READY idx=3 name=04-Name.bin play=ing prog=47 total=88 br=3 vol=2 loop=all sw=on err=none",
+    "#HL:FAN st=READY idx=3 name=04-Name.bin play=ing prog=47 total=88 br=3 vol=2 loop=all sw=on err=none list=-",
     out);
 }
 
@@ -27,7 +27,7 @@ void test_nomcu_defaults() {
   char out[200];
   formatStatus(s, out, sizeof(out));
   TEST_ASSERT_EQUAL_STRING(
-    "#HL:FAN st=NOMCU idx=0 name=- play=? prog=0 total=0 br=0 vol=0 loop=all sw=? err=none", out);
+    "#HL:FAN st=NOMCU idx=0 name=- play=? prog=0 total=0 br=0 vol=0 loop=all sw=? err=none list=-", out);
 }
 
 void test_switcher_off_and_loop_one() {
@@ -46,10 +46,23 @@ void test_status_worst_case_fits() {
   s.play = Play::IDLE; s.progress = -2147483647 - 1; s.total = -2147483647 - 1;
   s.brightness = -2147483647 - 1; s.volume = -2147483647 - 1;
   memset(s.err, 'e', 15); s.err[15] = '\0';
+  s.listPos = 30; s.listCount = 30;
   char out[300];
   int n = formatStatus(s, out, sizeof(out));
   TEST_ASSERT_GREATER_THAN(0, n);
   TEST_ASSERT_LESS_OR_EQUAL((int)REPLY_MAX, n);
+}
+
+void test_status_list_field() {
+  Status s; char out[REPLY_MAX + 1];
+  TEST_ASSERT_GREATER_THAN(0, formatStatus(s, out, sizeof(out)));
+  TEST_ASSERT_NOT_NULL(strstr(out, " err=none list=-"));
+  s.listPos = 3; s.listCount = 8;
+  formatStatus(s, out, sizeof(out));
+  TEST_ASSERT_NOT_NULL(strstr(out, " err=none list=3/8"));
+  s.listPos = 0;
+  formatStatus(s, out, sizeof(out));
+  TEST_ASSERT_NOT_NULL(strstr(out, " list=-"));
 }
 
 void test_status_too_small_buffer() {
@@ -95,6 +108,7 @@ int main(int, char**) {
   RUN_TEST(test_nomcu_defaults);
   RUN_TEST(test_switcher_off_and_loop_one);
   RUN_TEST(test_status_worst_case_fits);
+  RUN_TEST(test_status_list_field);
   RUN_TEST(test_status_too_small_buffer);
   RUN_TEST(test_catalog_line);
   RUN_TEST(test_catalog_empty);
