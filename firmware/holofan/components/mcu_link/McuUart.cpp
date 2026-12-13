@@ -19,6 +19,7 @@ static constexpr int PIN_SYNC = 18;      // SPI handshake in
 static constexpr int BAUD = 230400;
 static constexpr int RX_BUF = 2048;      // UART1 rx buffer (bytes)
 static constexpr uint32_t QUIET_MS = 350; // "end of reply" for replies without a token
+static_assert(QUIET_MS == fanlogic::CHUNK_QUIET_MS, "transactChunks' default quiet is this link's QUIET_MS");
 
 static int64_t nowUs() { return esp_timer_get_time(); }
 
@@ -199,6 +200,13 @@ void McuUart::drain() {
   }
 }
 
+// 0.9.22 (clip lists): the drain and send of expect(line, ...), alone, so the
+// reply can be read with expect(nullptr, ...) and a resend needs no drain.
+bool McuUart::drainSend(const char* line) {
+  drain();
+  return send(line);
+}
+
 int McuUart::transact(const char* line, const char* needle, uint32_t timeoutMs, char* reply, size_t size) {
   if (size == 0) return 0;
   reply[0] = '\0';
@@ -227,8 +235,9 @@ int McuUart::transact(const char* line, const char* needle, uint32_t timeoutMs, 
 
 // As transact(line, nullptr, ...), but each piece goes to `feed` as it
 // arrives: the full "s" listing (#HLFT) can be longer than any buffer here.
+// The reply ends after quietMs without a byte (QUIET_MS by default).
 int McuUart::transactChunks(const char* line, uint32_t timeoutMs, void (*feed)(void* ctx, const char* b, size_t n),
-                            void* ctx) {
+                            void* ctx, uint32_t quietMs) {
   drain();
   if (!send(line)) return 0;
   int total = 0;
@@ -243,17 +252,17 @@ int McuUart::transactChunks(const char* line, uint32_t timeoutMs, void (*feed)(v
       feed(ctx, (const char*)tmp, (size_t)r);
       total += r;
       lastByte = nowUs();
-    } else if (total > 0 && nowUs() - lastByte >= (int64_t)QUIET_MS * 1000) {
+    } else if (total > 0 && nowUs() - lastByte >= (int64_t)quietMs * 1000) {
       quiet = true;
       break;
     }
   }
   // The timeout came while the MCU was still printing: the caller sends its
   // next line right away, and a busy MCU drops it. Read (and feed) the rest
-  // until it has been quiet for QUIET_MS, at most LIST_MAX_MS more.
+  // until it has been quiet for quietMs, at most LIST_MAX_MS more.
   if (!quiet && total > 0) {
     const int64_t cap = nowUs() + (int64_t)fanlogic::LIST_MAX_MS * 1000;
-    while (nowUs() < cap && nowUs() - lastByte < (int64_t)QUIET_MS * 1000) {
+    while (nowUs() < cap && nowUs() - lastByte < (int64_t)quietMs * 1000) {
       int r = uart_read_bytes(MCU_UART, tmp, sizeof(tmp), pdMS_TO_TICKS(10));
       if (r <= 0) continue;
       note(tmp, r);

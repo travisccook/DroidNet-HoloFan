@@ -117,6 +117,8 @@ class FakeLink : public McuLink {
   void note(const char* line) { if (onLine) onLine(line); }
   void wake() override {}
   bool send(const char* line) override { lines.push_back(line); return true; }
+  bool drainSend(const char* line) override { return send(line); }
+  uint32_t rxCount() const override { return 0; }
   int transact(const char* line, const char*, uint32_t timeoutMs, char* reply, size_t size) override {
     lines.push_back(line);
     note(line);

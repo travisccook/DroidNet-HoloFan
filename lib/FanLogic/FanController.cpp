@@ -71,6 +71,7 @@ bool FanController::querySettings(char* diff, size_t diffSize) {
   if (!s.loopAll && (!baseValid_ || base_.loopAll)) clipKnown_ = false;   // loop one starts a fresh clip baseline
   if (muted_ && s.volume != 1) muted_ = false;      // someone changed it since our mute
   settingsRead_ = true;
+  loopKnown_ = true;
   if (bleStuck_ && s.ble == (bleWant_ == 1)) bleStuck_ = false;   // it took after all: watch it again
   base_ = s;
   baseValid_ = true;
@@ -241,7 +242,7 @@ void FanController::forgetBaseline() {
 
 // Every SETTINGS_POLL_MS while READY (and soon after a clip lease): report
 // what changed behind our back.
-void FanController::periodicSettings(uint32_t now) {
+void FanController::periodicSettings(uint32_t now, bool bleOk) {
   if (restoreArmed_ || clipPending_) {
     if (!deadlineSet_) { restoreDeadline_ = now + RESTORE_MAX_MS; deadlineSet_ = true; }
     else if (due(now, restoreDeadline_)) { restoreArmed_ = false; clipPending_ = false; }
@@ -262,7 +263,9 @@ void FanController::periodicSettings(uint32_t now) {
     bootSettingsLate_ = true;
     bootSettings_ = base_;
   }
-  if (bleWant_ >= 0 && !bleStuck_ && baseValid_ && base_.ble != (bleWant_ == 1) && switchBle()) {
+  bool bleOff = bleWant_ >= 0 && !bleStuck_ && baseValid_ && base_.ble != (bleWant_ == 1);
+  if (bleOff && !bleOk) bleDue_ = true;          // poll() runs it once POLL_BLE is allowed
+  else if (bleOff && switchBle()) {
     size_t n = strlen(diff);
     if (n) snprintf(diff + n, sizeof(diff) - n, " (switched %s)", bleWant_ ? "on" : "off");
     else snprintf(diff, sizeof(diff), "ble %s (switched %s)", bleWant_ ? "off" : "on", bleWant_ ? "on" : "off");
@@ -278,18 +281,20 @@ void FanController::periodicSettings(uint32_t now) {
   if (diff[0] || leaseReport_[0]) leaseChanges_++;
 }
 
-bool FanController::refreshPlay() {
+int FanController::readPlay(PlayInfo& p, bool settleIfSilent, uint32_t* askedAt) {
   char line[MCU_LINE_MAX], reply[REPLY_BUF] = {0};
-  if (buildLine("get_playinfo", nullptr, 0, line, sizeof(line)) < 0) return false;
+  if (buildLine("get_playinfo", nullptr, 0, line, sizeof(line)) < 0) return -1;
+  playAskedAt_ = timeNow();
+  if (askedAt) *askedAt = playAskedAt_;
   link_.transact(line, "PlayInfo ", PLAYINFO_TIMEOUT_MS, reply, sizeof(reply));
   bool alive = strstr(reply, "PlayInfo") != nullptr;   // proof of life even if it does not parse
   lastPlayParsed_ = false;
   if (alive) answered_ = true;
-  else settle(QUERY_SETTLE_QUIET_MS, QUERY_SETTLE_MAX_MS);
-  PlayInfo p;
-  if (!parsePlayInfo(reply, p)) return alive;
+  else if (settleIfSilent) settle(QUERY_SETTLE_QUIET_MS, QUERY_SETTLE_MAX_MS);
+  if (!parsePlayInfo(reply, p)) return alive ? 0 : -1;
   lastPlayParsed_ = true;
-  if (expectClip_ && due(now_, expectClipUntil_)) expectClip_ = false;
+  playParsed_++;
+  if (expectClip_ && due(timeNow(), expectClipUntil_)) expectClip_ = false;
   if (clipKnown_ && baseValid_ && !expectClip_ && !st_.loopAll && p.name[0] && playing_[0] &&
       strcmp(playing_, p.name) != 0) {
     char text[UNPROMPTED_MAX], was[41], now[41];
@@ -306,7 +311,38 @@ bool FanController::refreshPlay() {
   st_.progress = p.progress;
   st_.total = p.total;
   updateIndex();
-  return true;
+  return 1;
+}
+
+const char* FanController::playingName() const { return playing_; }
+bool FanController::loopKnown() const { return loopKnown_; }
+uint32_t FanController::playParsed() const { return playParsed_; }
+uint32_t FanController::playAskedAt() const { return playAskedAt_; }
+bool FanController::restorePending() const { return restoreArmed_ || clipPending_; }
+void FanController::setClock(NowFn now) { clock_ = now; }
+
+void FanController::noteOwnClip(const char* name) {
+  if (!name) return;
+  strncpy(playing_, name, sizeof(playing_) - 1);
+  playing_[sizeof(playing_) - 1] = '\0';
+  clipKnown_ = playing_[0] != '\0';             // the baseline the next PlayInfo is compared with
+  meshSafeCopy(playing_, st_.fileName, sizeof(st_.fileName));
+  st_.play = holofan::Play::PLAYING;
+  updateIndex();
+  expectClip_ = true;                            // as for a "t" a command sent
+  expectClipUntil_ = timeNow() + EXPECT_CLIP_MS;
+  overridden_ |= OV_CLIP;                        // a pending restore's clip part must not put the old one back
+}
+
+// A settings read with POLL_BLE left out found the switch due: run it now.
+void FanController::switchBleIfDue() {
+  if (!bleDue_) return;
+  bleDue_ = false;
+  if (bleWant_ < 0 || bleStuck_ || !baseValid_ || base_.ble == (bleWant_ == 1)) return;
+  if (!switchBle()) return;
+  char text[UNPROMPTED_MAX];
+  snprintf(text, sizeof(text), "ble %s (switched %s)", bleWant_ ? "off" : "on", bleWant_ ? "on" : "off");
+  report(text);
 }
 
 void FanController::refreshCatalog() {
@@ -385,7 +421,7 @@ int FanController::setVolumeChecked(int v) {
   return st_.volume;
 }
 
-void FanController::becomeReady(uint32_t now) {
+void FanController::becomeReady(uint32_t now, bool bleOk) {
   st_.state = FanState::READY;
   misses_ = 0;
   bool first = !bootDone_;
@@ -393,7 +429,10 @@ void FanController::becomeReady(uint32_t now) {
     bootSettingsKnown_ = baseValid_;
     bootSettings_ = base_;
   }
-  if (bleWant_ >= 0 && !bleStuck_ && baseValid_ && base_.ble != (bleWant_ == 1)) switchBle();
+  if (bleWant_ >= 0 && !bleStuck_ && baseValid_ && base_.ble != (bleWant_ == 1)) {
+    if (bleOk) switchBle();
+    else bleDue_ = true;
+  }
   nextSettings_ = now + SETTINGS_POLL_MS;
   refreshCatalog();
   refreshPlay();
@@ -438,16 +477,18 @@ void FanController::begin(uint32_t now) {
   nextPoll_ = now + NOMCU_RETRY_MS;
 }
 
-void FanController::poll(uint32_t now) {
+void FanController::poll(uint32_t now, uint8_t allow) {
   now_ = now;
   if (!due(now, nextPoll_)) return;
+  const bool bleOk = (allow & POLL_BLE) != 0;
   if (st_.state == FanState::NOMCU) {
+    if (!(allow & POLL_SETTINGS)) return;            // the retry stays due
     link_.wake();                                    // in case its parser holds a partial line
     settle(QUERY_SETTLE_QUIET_MS, QUERY_SETTLE_MAX_MS);
     char diff[UNPROMPTED_MAX] = {0};
     if (recover(diff, sizeof(diff))) {
       setErr("none");
-      becomeReady(now);
+      becomeReady(now, bleOk);
       if (diff[0]) {
         char text[UNPROMPTED_MAX];
         snprintf(text, sizeof(text), "after NOMCU: %.70s", diff);
@@ -458,7 +499,9 @@ void FanController::poll(uint32_t now) {
     }
     return;
   }
-  periodicSettings(now);
+  if (allow & POLL_SETTINGS) periodicSettings(now, bleOk);
+  if (bleOk) switchBleIfDue();
+  if (!(allow & POLL_PLAYINFO)) return;              // the PlayInfo read stays due
   if (refreshPlay()) misses_ = 0;
   else if (++misses_ >= POLL_MISSES_NOMCU) {
     st_.state = FanState::NOMCU;
@@ -474,6 +517,7 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
   switch (c.type) {
     case CmdType::NONE: case CmdType::STATUS: case CmdType::CATALOG_DUMP:
     case CmdType::POWER_ON: case CmdType::POWER_OFF:
+    case CmdType::LIST_START:                      // the list runner's, not an MCU action
       return;
     default:
       break;
@@ -547,6 +591,7 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
     }
     case CmdType::LOOP:
       if (act(c.param ? "j" : "i")) {
+        loopKnown_ = true;
         st_.loopAll = c.param != 0;
         base_.loopAll = c.param != 0;
         if (!c.param) clipKnown_ = false;        // loop one: the next PlayInfo is the clip baseline

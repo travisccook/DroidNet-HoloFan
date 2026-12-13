@@ -66,11 +66,13 @@ class McuUart : public fanlogic::McuLink {
   // fanlogic::McuLink
   void wake() override;
   bool send(const char* line) override;
+  bool drainSend(const char* line) override;          // drain(), then send(line)
+  uint32_t rxCount() const override { return rxBytes_; }
   int transact(const char* line, const char* needle, uint32_t timeoutMs, char* reply, size_t size) override;
   int expect(const char* line, const char* const* tokens, int n, uint32_t timeoutMs) override;
   int collect(char* buf, size_t size, uint32_t quietMs, uint32_t maxMs) override;
   int transactChunks(const char* line, uint32_t timeoutMs, void (*feed)(void* ctx, const char* b, size_t n),
-                     void* ctx) override;
+                     void* ctx, uint32_t quietMs = fanlogic::CHUNK_QUIET_MS) override;
 
  private:
   void drain();

@@ -46,6 +46,9 @@ class FakeMcu : public McuLink {
     }
     return sendOk;
   }
+  bool drainSend(const char* line) override { return send(line); }   // recorded as send() records it
+  uint32_t rx = 0;                                                    // what rxCount() reports
+  uint32_t rxCount() const override { return rx; }
   int transact(const char* line, const char* needle, uint32_t, char* reply, size_t size) override {
     lines.push_back(line);
     std::string r;
@@ -1224,6 +1227,75 @@ void test_tries_counted() {
   TEST_ASSERT_EQUAL(SETTING_TRIES + 1, fan->queryTries());   // 21 get_setting + 1 get_playinfo
 }
 
+// 0.9.22 (clip lists): the seams the list runner drives the controller through.
+static uint32_t g_clock = 0;
+static uint32_t testNow() { return g_clock; }
+
+void test_poll_settings_only_keeps_playinfo_due() {
+  FakeMcu m; FanController f(m); f.begin(0); m.lines.clear();
+  f.poll(SETTINGS_POLL_MS + 1, POLL_SETTINGS);
+  TEST_ASSERT_EQUAL(1, m.count("get_setting\n")); TEST_ASSERT_EQUAL(0, m.count("get_playinfo\n"));
+  f.poll(SETTINGS_POLL_MS + 2, POLL_ALL);
+  TEST_ASSERT_EQUAL(1, m.count("get_playinfo\n"));
+}
+void test_poll_without_ble_bit_never_switches() {
+  FakeMcu m; m.setting = "setting off all 2 3 164 F-S12\n"; FanController f(m); f.begin(0);
+  f.wantBluetooth(true); m.lines.clear();
+  f.poll(SETTINGS_POLL_MS + 1, POLL_SETTINGS | POLL_PLAYINFO);
+  TEST_ASSERT_EQUAL(0, m.count("c\n"));
+  f.poll(2 * SETTINGS_POLL_MS + 2, POLL_ALL);
+  TEST_ASSERT_EQUAL(1, m.count("c\n"));
+}
+void test_read_play_results_and_asked_at() {
+  FakeMcu m; FanController f(m); f.setClock(testNow); f.begin(0); g_clock = 4242;
+  PlayInfo p; uint32_t asked = 0; uint32_t before = f.playParsed();
+  TEST_ASSERT_EQUAL(1, f.readPlay(p, true, &asked));
+  TEST_ASSERT_EQUAL_UINT32(4242, asked); TEST_ASSERT_EQUAL_UINT32(4242, f.playAskedAt());
+  TEST_ASSERT_EQUAL_UINT32(before + 1, f.playParsed());
+  m.playinfo = "PlayInfo\n";                                          // answered, not parsed
+  TEST_ASSERT_EQUAL(0, f.readPlay(p, false, nullptr));
+  size_t settles = m.settles.size();
+  m.alive = false;
+  TEST_ASSERT_EQUAL(-1, f.readPlay(p, false, nullptr));
+  TEST_ASSERT_EQUAL(settles, m.settles.size());                       // no settle when not asked for
+  m.playinfo = "PlayInfo \"\" stopped 0 0\n"; m.alive = true;
+  TEST_ASSERT_EQUAL(1, f.readPlay(p, true, nullptr));
+}
+void test_playing_name_is_the_full_name() {
+  FakeMcu m;
+  m.playinfo = "PlayInfo \"21-A-forty-character-long-name-xxxx.bin\" playing 1 9\n";
+  FanController f(m); f.begin(0);
+  TEST_ASSERT_EQUAL_STRING("21-A-forty-character-long-name-xxxx.bin", f.playingName());
+  TEST_ASSERT_EQUAL(24, (int)strlen(f.status().fileName));
+}
+void test_note_own_clip_is_not_unprompted() {
+  FakeMcu m; m.setting = "setting off one 2 3 164 F-S12\n"; FanController f(m); f.begin(0);
+  f.noteOwnClip("03-Name.bin");
+  m.playinfo = "PlayInfo \"03-Name.bin\" playing 1 24\n";
+  f.poll(6000); char t[UNPROMPTED_MAX];
+  TEST_ASSERT_FALSE(f.takeUnprompted(t, sizeof(t)));
+  TEST_ASSERT_EQUAL_STRING("03-Name.bin", f.playingName());
+  m.playinfo = "PlayInfo \"04-Name.bin\" playing 1 24\n";
+  f.poll(12000);
+  TEST_ASSERT_TRUE(f.takeUnprompted(t, sizeof(t)));
+}
+void test_note_own_clip_cancels_pending_restore() {                    // Review Focus 2
+  FakeMcu m; m.setting = "setting on one 2 3 164 F-S12\n";            // loop one, as a list keeps it: in loop
+  FanController f(m); f.begin(0);                                     // all the restore sends no t anyway
+  f.beginLease(); m.playinfo = "PlayInfo \"05-Name.bin\" playing 1 24\n"; f.endLease(true);   // was 02-Name.bin
+  TEST_ASSERT_TRUE(f.restorePending());
+  f.noteOwnClip("05-Name.bin");
+  for (uint32_t t = 1000; t < 40000; t += 3000) f.poll(t);
+  TEST_ASSERT_EQUAL(0, m.count("t 02-Name.bin\n"));
+  TEST_ASSERT_FALSE(f.restorePending());
+}
+void test_loop_known_and_list_start_ignored() {
+  FakeMcu m; FanController f(m); f.begin(0);
+  TEST_ASSERT_TRUE(f.loopKnown());                                    // begin read the settings
+  m.lines.clear(); f.execute(Cmd(CmdType::LIST_START, 1), 100);
+  TEST_ASSERT_EQUAL(0, (int)m.lines.size());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_begin_ready_loads_settings_catalog_and_play);
@@ -1316,5 +1388,12 @@ int main(int, char**) {
   RUN_TEST(test_begin_ready_on_playinfo_only);
   RUN_TEST(test_nomcu_recovers_on_playinfo_and_rewakes);
   RUN_TEST(test_tries_counted);
+  RUN_TEST(test_poll_settings_only_keeps_playinfo_due);
+  RUN_TEST(test_poll_without_ble_bit_never_switches);
+  RUN_TEST(test_read_play_results_and_asked_at);
+  RUN_TEST(test_playing_name_is_the_full_name);
+  RUN_TEST(test_note_own_clip_is_not_unprompted);
+  RUN_TEST(test_note_own_clip_cancels_pending_restore);
+  RUN_TEST(test_loop_known_and_list_start_ignored);
   return UNITY_END();
 }

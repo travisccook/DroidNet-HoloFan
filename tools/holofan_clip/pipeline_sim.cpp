@@ -56,6 +56,8 @@ struct Nor : FlashIo {
 struct Link : McuLink {
   void wake() override {}
   bool send(const char*) override { return true; }
+  bool drainSend(const char* line) override { return send(line); }
+  uint32_t rxCount() const override { return 0; }
   int transact(const char*, const char*, uint32_t, char* r, size_t n) override { snprintf(r, n, "no file!\n"); return 9; }
   int expect(const char*, const char* const*, int n, uint32_t) override { return n ? 0 : -1; }   // pause, CT, RT
   int collect(char*, size_t, uint32_t, uint32_t) override { return 0; }

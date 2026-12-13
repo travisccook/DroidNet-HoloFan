@@ -16,6 +16,17 @@ namespace fanlogic {
 // (at most LIST_MAX_MS in all).
 constexpr uint32_t LIST_QUIET_MS = 1000;
 constexpr uint32_t LIST_MAX_MS = 3000;
+// transactChunks' default "end of reply": this long without a byte (= McuUart's
+// QUIET_MS, static_assert in McuUart.cpp).
+constexpr uint32_t CHUNK_QUIET_MS = 350;
+
+// 0.9.22: a clock in ms (FanController::setClock). A plain function pointer, so a
+// static FanController stays all-zero until it is set at run time.
+using NowFn = uint32_t (*)();
+
+// FanController::poll(now, allow): the parts of a poll that may run. A part
+// left out stays due.
+constexpr uint8_t POLL_SETTINGS = 1, POLL_PLAYINFO = 2, POLL_BLE = 4, POLL_ALL = 7;
 
 // The UART1 link, implemented by firmware/holofan/components/mcu_link and by
 // a fake in the tests. Lines passed in are already framed by buildLine().
@@ -26,6 +37,13 @@ class McuLink {
   virtual void wake() = 0;
   // Write one framed line. False on a write error.
   virtual bool send(const char* line) = 0;
+  // 0.9.22: drop stale input, then write one framed line (the drain and send
+  // that expect(line, ...) does, alone; a list's change reads the reply with
+  // expect(nullptr, ...), so nothing drains between its two sends). False on a
+  // write error.
+  virtual bool drainSend(const char* line) = 0;
+  // 0.9.22: bytes received from the MCU since boot, drained bytes included.
+  virtual uint32_t rxCount() const = 0;
   // Drop stale input, write `line`, then collect input into `reply`
   // (NUL-terminated) until `needle` has arrived or `timeoutMs` passes. With
   // needle == nullptr, collect until the input has been quiet for a moment
@@ -43,12 +61,15 @@ class McuLink {
   virtual int collect(char* buf, size_t size, uint32_t quietMs, uint32_t maxMs) = 0;
   // transact(line, nullptr, timeoutMs, ...) that hands the reply to `feed`
   // in pieces as it arrives, so a reply of any length needs no buffer (the
-  // full "s" listing for #HLFT). It returns with the MCU quiet (or after
-  // its own bounded wait for that), so the caller may send the next line.
-  // The default collects into 1 KB first and drops the rest of a longer
-  // reply (settleIfCut).
+  // full "s" listing for #HLFT). The reply ends after quietMs without a
+  // byte (0.9.22: a listing read may pass LIST_QUIET_MS, as an "s" reply may
+  // continue after a gap). It returns with the MCU quiet (or after its own
+  // bounded wait for that), so the caller may send the next line.
+  // The default collects into 1 KB first (with transact()'s own quiet time)
+  // and drops the rest of a longer reply (settleIfCut).
   virtual int transactChunks(const char* line, uint32_t timeoutMs, void (*feed)(void* ctx, const char* b, size_t n),
-                             void* ctx) {
+                             void* ctx, uint32_t quietMs = CHUNK_QUIET_MS) {
+    (void)quietMs;
     char buf[1024];
     int n = transact(line, nullptr, timeoutMs, buf, sizeof(buf));
     if (n > 0) feed(ctx, buf, (size_t)n);
@@ -105,12 +126,19 @@ class FanController {
   // answers: READY, then load the catalog and the play state. Else NOMCU.
   void begin(uint32_t now);
   // Run one playback action (PLAY_INDEX .. CATALOG_REFRESH). STATUS,
-  // CATALOG_DUMP and POWER_* are not for this class and are ignored. In
-  // NOMCU every action is dropped with err=nomcu.
+  // CATALOG_DUMP, POWER_* and LIST_START (the list runner's) are not for this
+  // class and are ignored. In NOMCU every action is dropped with err=nomcu.
   void execute(const holofan::Cmd& c, uint32_t now);
   // Call often. READY: get_playinfo every POLL_MS. NOMCU: retry get_setting
   // every NOMCU_RETRY_MS and come back READY if it answers.
-  void poll(uint32_t now);
+  void poll(uint32_t now) { poll(now, POLL_ALL); }
+  // 0.9.22: poll() with only the parts in `allow` (POLL_*), so a clip list can
+  // hold back what would not be over before its next change. A part left out
+  // stays due: the settings read runs only with POLL_SETTINGS (with it the
+  // clip-lease restore and, when not READY, the NOMCU retry), the PlayInfo
+  // read only with POLL_PLAYINFO, the Bluetooth switch only with POLL_BLE (one
+  // a settings read found due runs at the next poll that allows it).
+  void poll(uint32_t now, uint8_t allow);
 
   // Set volume v (1-3) and read it back (up to VOLUME_READS get_setting:
   // the MCU is often busy right after "m"), sending "m" once more only if
@@ -174,6 +202,31 @@ class FanController {
   int formatBoot(char* out, size_t size) const;
   int bootVolume() const { return bootSettingsKnown_ ? bootSettings_.volume : 0; }
 
+  // 0.9.22, for the clip-list runner (on the MCU task, as everything here).
+  // The full PlayInfo name (up to CLIP_NAME_MAX; Status.fileName is cut to 24):
+  // every comparison of clip names uses this one.
+  const char* playingName() const;
+  // The fan itself just changed the clip to `name` (a list's confirmed "t"):
+  // it becomes the clip baseline, so it is never reported as UNPROMPTED
+  // however late the next PlayInfo read comes; the status shows it as
+  // playing; and it wins over a pending restore's clip part, as a command does.
+  void noteOwnClip(const char* name);
+  // A settings read or a LOOP command has set the loop mode (Status.loopAll
+  // starts as loop all without either).
+  bool loopKnown() const;
+  // One PlayInfo read, as poll() does it: the status, the UNPROMPTED check and
+  // playingName() follow it. The settle after a silent MCU only when
+  // settleIfSilent. `out` gets the reply when it parses; *askedAt (if given)
+  // when the line went out. Returns 1 parsed, 0 answered but not parsed, -1
+  // silent.
+  int readPlay(PlayInfo& out, bool settleIfSilent, uint32_t* askedAt);
+  uint32_t playParsed() const;         // PlayInfo replies parsed since boot
+  uint32_t playAskedAt() const;        // when the last get_playinfo line went out
+  bool restorePending() const;         // a clip lease's restore is still to run
+  // The clock readPlay() and noteOwnClip() take their times from. Without
+  // one, times are the last `now` given to begin/poll/execute.
+  void setClock(NowFn now);
+
   const holofan::Status& status() const { return st_; }
   const holofan::Catalog& catalog() const { return cat_; }
   // The MCU has answered get_setting at least once since boot (OTA validity gate).
@@ -186,10 +239,12 @@ class FanController {
   // `diff` (optional): the fields that changed against the baseline, when one exists.
   bool querySettings(char* diff = nullptr, size_t diffSize = 0);
   bool recover(char* diff = nullptr, size_t diffSize = 0);
-  bool refreshPlay();                  // true if the MCU answered (even if unparseable)
+  bool refreshPlay() { PlayInfo p; return readPlay(p, true, nullptr) >= 0; }   // the MCU answered (parsed or not)
+  uint32_t timeNow() const { return clock_ ? clock_() : now_; }
+  void switchBleIfDue();               // the Bluetooth switch a poll without POLL_BLE left due
   void settle(uint32_t quietMs, uint32_t maxMs) { link_.collect(nullptr, 0, quietMs, maxMs); }
   void report(const char* text);
-  void periodicSettings(uint32_t now);
+  void periodicSettings(uint32_t now, bool bleOk);
   void restoreSettingsAfterLease();
   bool switchBle();                    // c/d to bleWant_, read back; false if it did not take
   void restoreClip();
@@ -199,7 +254,7 @@ class FanController {
   bool act(const char* cmd, const char* arg = nullptr);
   void setErr(const char* e);
   void updateIndex();
-  void becomeReady(uint32_t now);
+  void becomeReady(uint32_t now, bool bleOk = true);
   static bool due(uint32_t now, uint32_t at) { return (int32_t)(now - at) >= 0; }
 
   McuLink&         link_;
@@ -252,6 +307,12 @@ class FanController {
   uint32_t tries_ = 0;
   uint32_t nextPoll_ = 0;
   uint32_t nextSettings_ = 0;   // READY with the volume unknown: next get_setting
+  // 0.9.22 (all start at zero)
+  NowFn    clock_ = nullptr;
+  bool     loopKnown_ = false;         // a settings read or a LOOP command set st_.loopAll
+  bool     bleDue_ = false;            // a settings read found the switch due while POLL_BLE was left out
+  uint32_t playParsed_ = 0;
+  uint32_t playAskedAt_ = 0;
 };
 
 }  // namespace fanlogic
