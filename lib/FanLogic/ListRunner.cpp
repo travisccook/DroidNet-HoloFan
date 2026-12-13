@@ -91,7 +91,13 @@ void ListRunner::take(uint32_t gen, bool busy) {
   gen_ = gen;
   acceptedAt_ = acceptedAt;
   dueAt_ = 0;
+  lastSend_ = 0;
+  changedAt_ = 0;
+  seenParsed_ = fan_ ? fan_->playParsed() : 0;
   misses_ = 0;
+  changeDone_ = false;
+  doubt_ = false;
+  loopSent_ = false;
   step_ = Step::TAKEN;
 }
 
@@ -111,8 +117,74 @@ void ListRunner::tick() {
     capture();
     return;
   }
+  if (fan_->status().state == FanState::NOMCU) {       // the poll gave the MCU up
+    end(ListWhy::NOMCU);
+    return;
+  }
+  if (loopSent_ && fan_->loopKnown() && fan_->status().loopAll) {   // loop all, set behind the fan's back
+    end(ListWhy::TAKEN);
+    return;
+  }
+  if (!watch(clock())) return;
   const uint32_t now = clock();
   if (due(now, dueAt_)) change(now);                   // an overdue change goes at once
+}
+
+void ListRunner::end(ListWhy why) {
+  box_->finish(gen_, why);
+  step_ = Step::IDLE;
+}
+
+bool ListRunner::agrees(const char* name, bool playing) const {
+  const ListRecord& rec = box_->record();
+  if (rec.cur >= listEntries(rec)) return true;        // no clip confirmed yet: nothing to compare with
+  const char* want = listNameFor(rec, rec.slot[rec.cur]);
+  return !want || (playing && name && strcmp(name, want) == 0);
+}
+
+// FL§5.9's taken rule. A reading counts from the first confirmed clip on, when
+// asked LIST_READ_AFTER_MS or more after the last list "t" (a change's own
+// PlayInfo read never does: change() marks it seen). One that disagrees is a
+// doubt, two in a row end the list. The doubt is read again at once when
+// PlayInfo's room fits; else once inside the hush, with no settle, until
+// LIST_DOUBT_LAST_MS before the change; else (too late) the list ends: no "t"
+// goes out on a doubt. The doubt's read must agree; disagreeing, silent or
+// unparsed, it ends the list.
+bool ListRunner::watch(uint32_t now) {
+  const uint32_t parsed = fan_->playParsed();
+  if (parsed != seenParsed_) {
+    seenParsed_ = parsed;
+    const bool counts = box_->record().cur != LIST_NO_ENTRY &&
+                        (int32_t)(fan_->playAskedAt() - lastSend_) >= (int32_t)LIST_READ_AFTER_MS;
+    if (counts) {
+      if (agrees(fan_->playingName(), fan_->status().play == holofan::Play::PLAYING)) {
+        doubt_ = false;
+      } else if (doubt_) {
+        end(ListWhy::TAKEN);                           // two in a row
+        return false;
+      } else {
+        doubt_ = true;
+      }
+    }
+  }
+  if (!doubt_) return true;
+  PlayInfo p;
+  int got;
+  if (mayStart(ListWork::PLAYINFO, now)) {
+    got = fan_->readPlay(p, true, nullptr);            // at once, as a poll's read
+  } else if (fits(now, LIST_DOUBT_LAST_MS)) {
+    got = fan_->readPlay(p, false, nullptr);           // the one read inside the hush: no settle after it
+  } else {
+    end(ListWhy::TAKEN);                               // no read left before the change
+    return false;
+  }
+  seenParsed_ = fan_->playParsed();
+  if (got == 1 && agrees(p.name, p.playing)) {
+    doubt_ = false;
+    return true;
+  }
+  end(ListWhy::TAKEN);
+  return false;
 }
 
 // The names, then started, entry 1's change and "i".
@@ -152,8 +224,10 @@ void ListRunner::capture() {
   }
   dueAt_ = now;                                        // late=0 for entry 1 of a start
   step_ = Step::RUNNING;
-  if (change(now) && box_->current(gen_))              // checked before the list's "i" too
+  if (change(now) && box_->current(gen_)) {            // checked before the list's "i" too
     fan_->execute(holofan::Cmd(CmdType::LOOP, 0), clock());   // "i", once per start
+    loopSent_ = true;                                  // loop all seen after this is taken
+  }
 }
 
 // One change (C2§8.3): the "t" with a drain; "play file" within
@@ -213,6 +287,11 @@ bool ListRunner::change(uint32_t now) {
     confirmed = byPlayInfo = parsed && strcmp(p.name, name) == 0;
   }
   link_->collect(nullptr, 0, ACT_SETTLE_QUIET_MS, ACT_SETTLE_MAX_MS);   // the MCU idle before anything else
+  lastSend_ = lastSent;
+  changedAt_ = clock();                                // a heartbeat held by the hush may run now
+  changeDone_ = true;
+  seenParsed_ = fan_->playParsed();                    // the change's own PlayInfo read is no reading
+  doubt_ = false;
 
   ListReport rep{};
   rep.pos = (uint8_t)listPosOf(rec, entry);
@@ -249,26 +328,37 @@ bool ListRunner::change(uint32_t now) {
   return false;
 }
 
+bool ListRunner::changeAhead() const { return step_ == Step::RUNNING && box_ && box_->current(gen_); }
+
+bool ListRunner::fits(uint32_t now, uint32_t roomMs) const { return (int32_t)(dueAt_ - (now + roomMs)) >= 0; }
+
 bool ListRunner::mayStart(ListWork kind, uint32_t now) const {
-  (void)kind;
-  (void)now;
-  return true;
+  return !changeAhead() || fits(now, listRoomMs(kind));
 }
 
+// A heartbeat the hush held runs right after the next change (FL§5.8), so with
+// clips shorter than its room it is never more than about one change late.
 bool ListRunner::beatMay(uint32_t now, uint32_t beatDueAt) const {
-  (void)now;
-  (void)beatDueAt;
-  return true;
+  return mayStart(ListWork::BEAT, now) || (changeDone_ && due(changedAt_, beatDueAt));
 }
 
+// The settings read and the PlayInfo read each by their room. The first
+// settings read after a clip lease also runs the restore: up to two actions
+// ("m", "k"), each settling for up to ACT_SETTLE_MAX_MS, so it needs the long
+// room (its worst case can still pass it; loop one keeps that harmless). The
+// Bluetooth switch waits until no list is left.
 uint8_t ListRunner::pollAllow(uint32_t now) const {
-  (void)now;
-  return POLL_ALL;
+  uint8_t allow = 0;
+  const ListWork settings = fan_ && fan_->restorePending() ? ListWork::LONG : ListWork::SETTINGS;
+  if (mayStart(settings, now)) allow |= POLL_SETTINGS;
+  if (mayStart(ListWork::PLAYINFO, now)) allow |= POLL_PLAYINFO;
+  if (!box_ || box_->state() == ListState::IDLE) allow |= POLL_BLE;
+  return allow;
 }
 
 // At most WAIT_MAX_MS, and never past the due change.
 uint32_t ListRunner::waitMs(uint32_t now) const {
-  if (step_ != Step::RUNNING) return WAIT_MAX_MS;
+  if (!changeAhead()) return WAIT_MAX_MS;
   if (due(now, dueAt_)) return 0;
   const uint32_t left = dueAt_ - now;
   return left < WAIT_MAX_MS ? left : WAIT_MAX_MS;

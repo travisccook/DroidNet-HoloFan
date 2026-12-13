@@ -7,6 +7,8 @@
 // It answers get_setting, get_playinfo and s from its fields. Each "t" gets
 // "mculog:play file." after tReply's next value (empty: T_REPLY_MS; -1:
 // none) and other bytes after tNoise's next value (-1 or empty: none).
+// get_playinfo answers playinfoNext's replies first, one each; with
+// playLagMs, the clip before the last "t" for that long after it.
 #ifndef FAKE_TIMED_MCU_H
 #define FAKE_TIMED_MCU_H
 #include <unity.h>
@@ -34,6 +36,8 @@ class FakeTimedMcu : public fanlogic::McuLink {
   bool silent = false;                       // nothing answers anything
   bool playinfoSilent = false;
   bool followPlays = true;                   // every t sent makes playinfo name its clip ("playing 0 <s>")
+  uint32_t playLagMs = 0;                    // with followPlays: PlayInfo names the clip before for this long after a t
+  std::deque<std::string> playinfoNext;      // per get_playinfo answered: these replies first, one each
   static constexpr uint32_t PLAYINFO_REPLY_MS = 20;     // a get_playinfo answer comes this long after the line
   static constexpr uint32_t SETTING_REPLY_MS = 20;      // a get_setting answer
   static constexpr uint32_t LISTING_REPLY_MS = 20;      // the first byte of an s listing
@@ -180,6 +184,8 @@ class FakeTimedMcu : public fanlogic::McuLink {
     bool read;
   };
   std::vector<Bytes> in_;   // kept in time order
+  std::string lagReply_;    // playLagMs: the PlayInfo reply from before the last t ...
+  uint32_t lagUntil_ = 0;   // ... given until then
 
   bool arrived(uint32_t at) const { return (int32_t)(now - at) >= 0; }
   void arrive(uint32_t afterMs, const std::string& text) {
@@ -230,12 +236,23 @@ class FakeTimedMcu : public fanlogic::McuLink {
       if (followPlays) {
         std::string name = l.substr(2);
         while (!name.empty() && (name.back() == '\n' || name.back() == '\r')) name.pop_back();
+        lagReply_ = playinfo;
+        lagUntil_ = now + playLagMs;
         playinfo = "PlayInfo \"" + name + "\" playing 0 20\n";
       }
     } else if (l == "get_setting\n") {
       arrive(SETTING_REPLY_MS, setting);
     } else if (l == "get_playinfo\n") {
-      if (!playinfoSilent) arrive(PLAYINFO_REPLY_MS, playinfo);
+      if (!playinfoSilent) {
+        std::string reply = playinfo;
+        if (!playinfoNext.empty()) {
+          reply = playinfoNext.front();
+          playinfoNext.pop_front();
+        } else if (playLagMs > 0 && (int32_t)(now - lagUntil_) < 0) {
+          reply = lagReply_;
+        }
+        arrive(PLAYINFO_REPLY_MS, reply);
+      }
     } else if (l == "s\n") {
       arrive(LISTING_REPLY_MS, listing);
       arrive(LISTING_REPLY_MS + listingGapMs, listingLate);

@@ -25,6 +25,22 @@
 // misses in a row end the list (failed). A change already due when the
 // runner is free goes at once.
 //
+// The hush (FL§5.8): before a change, an MCU exchange starts only when its
+// room fits before the change is due (mayStart); the heartbeat also right
+// after a change (beatMay); the poll's parts by their rooms (pollAllow; the
+// settings read takes the long room while a clip lease's restore is pending,
+// and the Bluetooth switch waits until no list is left). Inside the hush only
+// the change itself and one doubt read run.
+//
+// What ends a running list from here (FL§5.9): two PlayInfo readings in a
+// row, each asked LIST_READ_AFTER_MS or more after the last list "t", that
+// name another clip than the entry playing, or say not playing (taken). The
+// first is a doubt: read again at once when PlayInfo's room fits, else once
+// inside the hush until LIST_DOUBT_LAST_MS before the change, with no settle;
+// anything but an agreeing answer is taken, and so is a doubt with no read
+// left before the change: no "t" goes out on a doubt. Loop all at a settings
+// read after the list's own "i" (taken). The fan going NOMCU (nomcu).
+//
 // The mailbox's generation is checked before every list "t". Every member
 // starts at zero, so a static runner lands in .bss; attach() sets the
 // pointers and the clock at run time.
@@ -66,10 +82,13 @@ class ListRunner {                                    // every member starts at 
   void boot(bool powerOn);                            // once, after FanController::begin (Task 10)
   void take(uint32_t gen, bool busy);                 // a LIST_START from the queue
   void tick();                                        // every MCU task pass
-  bool mayStart(ListWork kind, uint32_t now) const;   // Task 9
+  // True with no change ahead (no list, waiting for READY, or the list ended
+  // since); else when now plus the kind's room is no later than the change.
+  bool mayStart(ListWork kind, uint32_t now) const;
+  // The heartbeat: mayStart(BEAT), or a change finished at or after beatDueAt.
   bool beatMay(uint32_t now, uint32_t beatDueAt) const;
-  uint8_t  pollAllow(uint32_t now) const;
-  uint32_t waitMs(uint32_t now) const;
+  uint8_t  pollAllow(uint32_t now) const;             // POLL_* for FanController::poll(now, allow)
+  uint32_t waitMs(uint32_t now) const;                // the MCU task's queue wait: at most 50 ms, never past the change
   int  takeOwnPlays();                                // list t lines sent since the last call
   bool endForMaintenance();                           // any task: cancel(MAINTENANCE)
 
@@ -80,6 +99,14 @@ class ListRunner {                                    // every member starts at 
   // The record's next entry, its first "t" sent at `now` (late: now minus
   // dueAt_). False when the list is no longer this runner's afterwards.
   bool change(uint32_t now);
+  bool changeAhead() const;                           // RUNNING, and the list is still the live one
+  bool fits(uint32_t now, uint32_t roomMs) const;     // now + roomMs is no later than dueAt_
+  // The MCU plays entry cur's clip (full name), playing.
+  bool agrees(const char* name, bool playing) const;
+  // The taken rule over the PlayInfo readings, and the doubt's read. False
+  // when it ended the list.
+  bool watch(uint32_t now);
+  void end(holofan::ListWhy why);                     // finish(why), and the runner is idle
 
   McuLink* link_;
   FanController* fan_;
@@ -88,9 +115,15 @@ class ListRunner {                                    // every member starts at 
   uint32_t gen_;                                      // the list the runner works on
   uint32_t acceptedAt_;                               // when the mesh task accepted it
   uint32_t dueAt_;                                    // when the next change is due
+  uint32_t lastSend_;                                 // the last list "t" sent
+  uint32_t changedAt_;                                // when the last change finished (beatMay)
+  uint32_t seenParsed_;                               // FanController::playParsed() already judged
   int ownPlays_;                                      // list t lines sent, for the mirror
   uint8_t misses_;                                    // changes missed in a row
   Step step_;
+  bool changeDone_;                                   // a change of this list has finished: changedAt_ holds
+  bool doubt_;                                        // the last reading that counted disagreed
+  bool loopSent_;                                     // the list's own "i" went out
 };
 static_assert(std::is_trivially_default_constructible<ListRunner>::value, "a static runner lands in .bss");
 

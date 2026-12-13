@@ -15,7 +15,9 @@
 using namespace fanlogic;
 using holofan::Cmd;
 using holofan::CmdType;
+using holofan::FanState;
 using holofan::ListRequest;
+using holofan::ListWhy;
 
 static_assert(std::is_trivially_default_constructible<ListRunner>::value, "a static runner lands in .bss");
 
@@ -87,7 +89,25 @@ struct Rig {
     pump();
     return log;
   }
+  // The MCU task's loop until `at` (it may run a little past it).
+  void runTo(uint32_t at) {
+    if ((int32_t)(at - mcu.now) > 0) loopFor(at - mcu.now);
+  }
+  // One PlayInfo reading now, as a poll's would be, answered with `reply`.
+  void reading(const char* reply) {
+    mcu.playinfoNext.push_back(reply);
+    PlayInfo p;
+    fan.readPlay(p, false, nullptr);
+  }
+  bool ended() {
+    for (auto& l : reports())
+      if (l.find("[list] ended") == 0) return true;
+    return false;
+  }
 };
+
+// Another clip than the list's, as PlayInfo names it.
+static const char* const P15 = "PlayInfo \"15-Holo.bin\" playing 1 9\n";
 
 // "NN-" + 56 x 'a' + ".bin" (63 characters) for NN = 00 to 08, one per line.
 static std::string nineLongNames() {
@@ -305,6 +325,204 @@ void test_playinfo_confirm_after_a_long_clip_never_unprompted() {
   TEST_ASSERT_FALSE_MESSAGE(r.fan.takeUnprompted(t, sizeof(t)), t);
 }
 
+// Task 9: the hush, a person's command wins, taken and nomcu.
+void test_rooms_fit_exactly_at_their_edge() {
+  Rig r; r.start(L3); r.loopFor(100);
+  uint32_t due = r.mcu.times("t 21-Imperial.bin\n").at(0) + 4400;
+  for (ListWork w : {ListWork::BEAT, ListWork::ACTION, ListWork::PLAYINFO, ListWork::SETTINGS, ListWork::RAW,
+                     ListWork::LONG}) {
+    TEST_ASSERT_TRUE(r.run.mayStart(w, due - listRoomMs(w)));
+    TEST_ASSERT_FALSE(r.run.mayStart(w, due - listRoomMs(w) + 1));
+  }
+  TEST_ASSERT_EQUAL_UINT32(1600, listRoomMs(ListWork::SETTINGS));
+  TEST_ASSERT_TRUE(r.run.pollAllow(due - 1600) & POLL_SETTINGS);
+  TEST_ASSERT_FALSE(r.run.pollAllow(due - 1599) & POLL_SETTINGS);
+}
+void test_restore_after_a_lease_waits_for_the_long_room() {   // Review Focus 2, the settings half
+  Rig r; r.mcu.now += POLL_MS;                               // the fan's poll is due as the list starts
+  r.fan.beginLease(); r.mcu.setting = "setting off one 3 2 164 F-S12\n"; r.fan.endLease(true);   // br 3, vol 2
+  TEST_ASSERT_TRUE(r.fan.restorePending());
+  r.start("#HLFH60210084160200"); r.loopFor(3600 + 9400 + 1000);   // 21 for 3600 ms, 16 for 9400 ms
+  TEST_ASSERT_EQUAL(1, r.mcu.count("m 3\n")); TEST_ASSERT_EQUAL(1, r.mcu.count("k 2\n"));   // the restore ran
+  uint32_t m = r.mcu.first("m 3\n").at, read = 0, next = 0;
+  for (uint32_t a : r.mcu.times("get_setting\n")) if (a <= m) read = a;          // the read that ran it
+  for (auto& x : r.mcu.sent) if (x.line.rfind("t ", 0) == 0 && x.at > m) { next = x.at; break; }
+  TEST_ASSERT_TRUE(next - read >= LIST_ROOM_LONG_MS);        // not in the ~2.8 s left after entry 1
+  TEST_ASSERT_FALSE(r.fan.restorePending());
+}
+void test_no_list_everything_may_start() {
+  Rig r;
+  TEST_ASSERT_TRUE(r.run.mayStart(ListWork::LONG, r.mcu.now));
+  TEST_ASSERT_EQUAL(POLL_ALL, r.run.pollAllow(r.mcu.now)); TEST_ASSERT_EQUAL_UINT32(50, r.run.waitMs(r.mcu.now));
+}
+void test_never_bluetooth_during_a_list_and_waits_step_50() {
+  Rig r; r.start(L3); r.loopFor(100);
+  TEST_ASSERT_EQUAL(0, r.run.pollAllow(r.mcu.now) & POLL_BLE);
+  uint32_t due = r.mcu.times("t 21-Imperial.bin\n").at(0) + 4400;
+  TEST_ASSERT_EQUAL_UINT32(50, r.run.waitMs(due - 1000)); TEST_ASSERT_EQUAL_UINT32(20, r.run.waitMs(due - 20));
+  TEST_ASSERT_EQUAL_UINT32(0, r.run.waitMs(due + 5));
+}
+void test_beat_runs_after_each_change_with_short_clips() {   // Review Focus 3
+  Rig r; r.start("#HLFH99210020160020"); r.loopFor(400);     // play_ms 10
+  uint32_t beatDue = r.mcu.now;
+  TEST_ASSERT_FALSE(r.run.mayStart(ListWork::BEAT, r.mcu.now));
+  r.loopFor(600);                                            // at least one more change finishes
+  TEST_ASSERT_TRUE(r.run.beatMay(r.mcu.now, beatDue));
+}
+void test_work_kinds() {
+  TEST_ASSERT_EQUAL(ListWork::RAW, listWorkForRaw("get_setting"));
+  TEST_ASSERT_EQUAL(ListWork::RAW, listWorkForRaw("get_playinfo"));
+  TEST_ASSERT_EQUAL(ListWork::LONG, listWorkForRaw("s")); TEST_ASSERT_EQUAL(ListWork::LONG, listWorkForRaw("md5 x"));
+  TEST_ASSERT_EQUAL(ListWork::ACTION, listWorkForRaw("t 05-A.bin"));
+  TEST_ASSERT_EQUAL(ListWork::LONG, listWorkForCmd(Cmd(CmdType::BLUETOOTH, 0)));
+  TEST_ASSERT_EQUAL(ListWork::ACTION, listWorkForCmd(Cmd(CmdType::VOLUME, 2)));
+}
+void test_person_command_mid_change_sends_nothing_more() {   // Review Focus 4
+  Rig r; r.mcu.tReply = {168, -1}; r.mcu.tNoise = {-1, -1};
+  r.mcu.onSend = [&](const std::string& l) { if (l == "t 16-Cantina.bin\n") r.box.cancel(ListWhy::HLFT); };
+  r.start(L3); r.loopFor(4400 + 3000);
+  TEST_ASSERT_EQUAL(1, r.mcu.count("t 16-Cantina.bin\n"));    // no resend
+  auto rep = r.reports();
+  TEST_ASSERT_EQUAL_STRING("[list] ended id=bbcf7e57 why=#HLFT pos=1/3 lap=1", rep.back().c_str());
+  for (auto& l : rep) TEST_ASSERT_NULL(strstr(l.c_str(), "slot=16"));
+  TEST_ASSERT_FALSE(listRecordValid(r.rec));
+  r.loopFor(20000); TEST_ASSERT_EQUAL(0, r.mcu.count("t 10-Logo.bin\n"));
+}
+void test_person_command_during_entry_1_sends_no_loop_one() { // Review Focus 4
+  Rig r;
+  r.mcu.onSend = [&](const std::string& l) { if (l == "t 21-Imperial.bin\n") r.box.cancel(ListWhy::HLFLA); };
+  r.start(L3); r.loopFor(2000);
+  TEST_ASSERT_EQUAL(0, r.mcu.count("i\n"));
+}
+void test_end_outside_the_hush_stops_the_list() {
+  Rig r; r.start(L3); r.loopFor(1000); r.box.cancel(ListWhy::HLFV); r.loopFor(20000);
+  TEST_ASSERT_EQUAL(0, r.mcu.count("t 16-Cantina.bin\n"));
+}
+void test_two_readings_of_another_clip_end_taken() {
+  Rig r; r.start("#HLFH60160200"); r.loopFor(1200);         // 16 for 9400 ms
+  r.mcu.followPlays = false; r.mcu.playinfo = "PlayInfo \"15-Holo.bin\" playing 1 9\n";
+  r.loopFor(7000);
+  TEST_ASSERT_EQUAL_STRING("[list] ended id=41ff76ef why=taken pos=1/1 lap=1", r.reports().back().c_str());
+  TEST_ASSERT_EQUAL(1, r.mcu.count("t 16-Cantina.bin\n"));
+}
+void test_a_reading_within_1_s_of_a_change_does_not_count() {
+  // PlayInfo names the old clip only for the first 900 ms after each send: the list runs on, no taken
+  Rig r; r.mcu.playLagMs = 900; r.start(L3); r.loopFor(2 * (4400 + 9400 + 2400));
+  int early = 0;                                             // reads that got the old clip
+  uint32_t lastT = 0;
+  for (auto& x : r.mcu.sent) {
+    if (x.line.rfind("t ", 0) == 0) lastT = x.at;
+    else if (x.line == "get_playinfo\n" && lastT != 0 && x.at - lastT < 900) early++;
+  }
+  TEST_ASSERT_TRUE(early >= 1);                              // the hush held a poll until just after a change
+  TEST_ASSERT_FALSE(r.ended());
+  TEST_ASSERT_EQUAL(ListState::PLAYING, r.box.state());
+  TEST_ASSERT_EQUAL(2, r.mcu.count("t 10-Logo.bin\n"));       // two whole laps
+}
+void test_doubt_read_at_once_clears_on_agreement() {
+  // one disagreeing reading at 2 s into a 9.4 s clip, the next reading agrees: the list runs on and the
+  // extra get_playinfo went out right after the first
+  Rig r; r.start("#HLFH60160200"); r.loopFor(100);           // 16 for 9400 ms
+  const uint32_t t0 = r.mcu.first("t 16-Cantina.bin\n").at;
+  TEST_ASSERT_EQUAL(0, r.mcu.count("get_playinfo\n"));
+  r.mcu.playinfoNext = {P15};                                // the poll's next read: another clip, once
+  r.loopFor(9400);
+  auto reads = r.mcu.times("get_playinfo\n");
+  TEST_ASSERT_TRUE(reads.size() >= 2);
+  TEST_ASSERT_TRUE(reads[0] - t0 >= LIST_READ_AFTER_MS && reads[0] - t0 <= 2500);   // the poll, about 2 s in
+  TEST_ASSERT_TRUE(reads[1] - reads[0] <= FakeTimedMcu::PLAYINFO_REPLY_MS + 50);    // the doubt's read, at once
+  TEST_ASSERT_EQUAL(2, r.mcu.count("t 16-Cantina.bin\n"));    // the change after 9.4 s went
+  TEST_ASSERT_EQUAL_UINT32(t0 + 9400, r.mcu.times("t 16-Cantina.bin\n").at(1));
+  TEST_ASSERT_FALSE(r.ended());
+}
+void test_silent_doubt_read_far_from_the_change_settles_then_taken() {
+  // far from the change the doubt's read is a poll's, settle and all; with no answer: taken, no t
+  Rig r; r.start("#HLFH60160200"); r.loopFor(100);           // 16 for 9400 ms
+  r.runTo(r.mcu.first("t 16-Cantina.bin\n").at + 2000);
+  r.reading(P15); r.mcu.playinfoSilent = true;
+  const uint32_t at = r.mcu.now; r.run.tick();
+  TEST_ASSERT_EQUAL_UINT32(at, r.mcu.times("get_playinfo\n").back());
+  TEST_ASSERT_EQUAL_UINT32(at + PLAYINFO_TIMEOUT_MS + QUERY_SETTLE_QUIET_MS, r.mcu.now);
+  TEST_ASSERT_EQUAL_STRING("[list] ended id=41ff76ef why=taken pos=1/1 lap=1", r.reports().back().c_str());
+  r.loopFor(9400); TEST_ASSERT_EQUAL(1, r.mcu.count("t 16-Cantina.bin\n"));
+}
+void test_doubt_inside_the_hush_until_500_ms() {
+  {  // 1000 ms before the change; the doubt's read agrees: the change goes, on time
+    Rig r; r.start("#HLFH60160200"); r.loopFor(100);         // 16 for 9400 ms
+    const uint32_t due = r.mcu.first("t 16-Cantina.bin\n").at + 9400;
+    r.runTo(due - 1000); r.reading(P15);
+    const uint32_t at = r.mcu.now; r.run.tick();             // the one read inside the hush
+    TEST_ASSERT_EQUAL_UINT32(at, r.mcu.times("get_playinfo\n").back());
+    TEST_ASSERT_TRUE(at > due - 1000 && at <= due - LIST_DOUBT_LAST_MS);
+    TEST_ASSERT_EQUAL_UINT32(at + FakeTimedMcu::PLAYINFO_REPLY_MS, r.mcu.now);
+    r.loopFor(1500);
+    TEST_ASSERT_EQUAL_UINT32(due, r.mcu.times("t 16-Cantina.bin\n").at(1));
+    int reads = 0;                                           // nothing else asked between the doubt and the change
+    for (uint32_t a : r.mcu.times("get_playinfo\n")) if (a >= due - 1000 && a < due) reads++;
+    TEST_ASSERT_EQUAL(2, reads);                             // the reading and the doubt's read
+    TEST_ASSERT_FALSE(r.ended());
+  }
+  {  // the doubt's read disagrees too: taken, no t
+    Rig r; r.start("#HLFH60160200"); r.loopFor(100);
+    const uint32_t due = r.mcu.first("t 16-Cantina.bin\n").at + 9400;
+    r.runTo(due - 1000); r.reading(P15); r.mcu.playinfoNext = {P15};
+    r.run.tick();
+    TEST_ASSERT_TRUE(r.mcu.times("get_playinfo\n").back() <= due - LIST_DOUBT_LAST_MS);
+    TEST_ASSERT_EQUAL_STRING("[list] ended id=41ff76ef why=taken pos=1/1 lap=1", r.reports().back().c_str());
+    r.loopFor(2000); TEST_ASSERT_EQUAL(1, r.mcu.count("t 16-Cantina.bin\n"));
+  }
+  {  // the doubt's read gets no answer within 300 ms: taken, no t, and no settle after the read
+    Rig r; r.start("#HLFH60160200"); r.loopFor(100);
+    const uint32_t due = r.mcu.first("t 16-Cantina.bin\n").at + 9400;
+    r.runTo(due - 1000); r.reading(P15); r.mcu.playinfoSilent = true;
+    const uint32_t at = r.mcu.now; r.run.tick();
+    TEST_ASSERT_EQUAL_UINT32(at + PLAYINFO_TIMEOUT_MS, r.mcu.now);
+    TEST_ASSERT_EQUAL_STRING("[list] ended id=41ff76ef why=taken pos=1/1 lap=1", r.reports().back().c_str());
+    r.loopFor(2000); TEST_ASSERT_EQUAL(1, r.mcu.count("t 16-Cantina.bin\n"));
+  }
+  {  // 400 ms before the change: too late for a read; taken, no t
+    Rig r; r.start("#HLFH60160200"); r.loopFor(100);
+    const uint32_t due = r.mcu.first("t 16-Cantina.bin\n").at + 9400;
+    r.runTo(due - 400); r.reading(P15);
+    const size_t sent = r.mcu.sent.size(); r.run.tick();
+    TEST_ASSERT_EQUAL(sent, r.mcu.sent.size());              // no read, no t
+    TEST_ASSERT_EQUAL_STRING("[list] ended id=41ff76ef why=taken pos=1/1 lap=1", r.reports().back().c_str());
+    r.loopFor(2000); TEST_ASSERT_EQUAL(1, r.mcu.count("t 16-Cantina.bin\n"));
+  }
+}
+void test_loop_all_after_the_lists_own_i_is_taken() {
+  // after the list's i, the next settings read says "all": ended why=taken
+  Rig r; r.start(L3); r.loopFor(100);
+  TEST_ASSERT_EQUAL(1, r.mcu.count("i\n"));
+  r.mcu.setting = "setting off all 2 3 164 F-S12\n";       // loop all, set behind the fan's back
+  r.loopFor(SETTINGS_POLL_MS + 3000);
+  TEST_ASSERT_TRUE(r.mcu.count("get_setting\n") >= 1);
+  TEST_ASSERT_EQUAL_STRING("[list] ended id=bbcf7e57 why=taken pos=3/3 lap=2", r.reports().back().c_str());
+  uint32_t read = r.mcu.times("get_setting\n").back();
+  for (auto& x : r.mcu.sent) if (x.line.rfind("t ", 0) == 0) TEST_ASSERT_TRUE(x.at < read);   // no t after it
+}
+void test_nomcu_ends_the_list() {
+  // the MCU goes silent: once the controller says NOMCU, ended why=nomcu, no t after
+  Rig r; r.start("#HLFH00210600160020"); r.loopFor(100);    // 21 for 30 s, 16 for 1 s
+  r.mcu.silent = true; r.loopFor(60000);                     // five silent polls well before the change
+  TEST_ASSERT_EQUAL(FanState::NOMCU, r.fan.status().state);
+  TEST_ASSERT_EQUAL_STRING("[list] ended id=8a3ac196 why=nomcu pos=1/2 lap=1", r.reports().back().c_str());
+  TEST_ASSERT_EQUAL(0, r.mcu.count("t 16-Cantina.bin\n"));
+  TEST_ASSERT_EQUAL(1, r.mcu.count("t 21-Imperial.bin\n"));
+}
+void test_mirror_drops_only_own_play_lines() {
+  int own = 1;
+  TEST_ASSERT_TRUE(dropOwnPlayLine("mculog:play file.", own)); TEST_ASSERT_EQUAL(0, own);
+  TEST_ASSERT_FALSE(dropOwnPlayLine("mculog:play file.", own));
+  own = 1; TEST_ASSERT_FALSE(dropOwnPlayLine("mculog:setting saved", own)); TEST_ASSERT_EQUAL(1, own);
+}
+void test_end_for_maintenance() {
+  Rig r; r.start(L3); r.loopFor(100);
+  TEST_ASSERT_TRUE(r.run.endForMaintenance());
+  TEST_ASSERT_EQUAL_STRING("[list] ended id=bbcf7e57 why=maintenance pos=1/3 lap=1", r.reports().back().c_str());
+  TEST_ASSERT_FALSE(r.run.endForMaintenance());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_start_reports_started_then_changes_then_loop_one);
@@ -331,5 +549,23 @@ int main(int, char**) {
   RUN_TEST(test_record_follows_each_change);
   RUN_TEST(test_own_plays_counted_for_the_mirror);
   RUN_TEST(test_playinfo_confirm_after_a_long_clip_never_unprompted);
+  RUN_TEST(test_rooms_fit_exactly_at_their_edge);
+  RUN_TEST(test_restore_after_a_lease_waits_for_the_long_room);
+  RUN_TEST(test_no_list_everything_may_start);
+  RUN_TEST(test_never_bluetooth_during_a_list_and_waits_step_50);
+  RUN_TEST(test_beat_runs_after_each_change_with_short_clips);
+  RUN_TEST(test_work_kinds);
+  RUN_TEST(test_person_command_mid_change_sends_nothing_more);
+  RUN_TEST(test_person_command_during_entry_1_sends_no_loop_one);
+  RUN_TEST(test_end_outside_the_hush_stops_the_list);
+  RUN_TEST(test_two_readings_of_another_clip_end_taken);
+  RUN_TEST(test_a_reading_within_1_s_of_a_change_does_not_count);
+  RUN_TEST(test_doubt_read_at_once_clears_on_agreement);
+  RUN_TEST(test_silent_doubt_read_far_from_the_change_settles_then_taken);
+  RUN_TEST(test_doubt_inside_the_hush_until_500_ms);
+  RUN_TEST(test_loop_all_after_the_lists_own_i_is_taken);
+  RUN_TEST(test_nomcu_ends_the_list);
+  RUN_TEST(test_mirror_drops_only_own_play_lines);
+  RUN_TEST(test_end_for_maintenance);
   return UNITY_END();
 }
