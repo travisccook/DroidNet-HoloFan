@@ -6,6 +6,7 @@ idf_component_register(
   SRCS ${WCB_SRCS}
        ${LIB}/NodeConfig/NodeConfig.cpp
        ${LIB}/HolofanProtocol/command.cpp
+       ${LIB}/HolofanProtocol/ClipList.cpp
        ${LIB}/FanLogic/McuProto.cpp
        ${LIB}/FanLogic/FanController.cpp
        ${LIB}/FanLogic/LoudTest.cpp
@@ -14,6 +15,9 @@ idf_component_register(
        ${LIB}/FanLogic/FrameRing.cpp
        ${LIB}/FanLogic/ChunkFeed.cpp
        ${LIB}/FanLogic/UploadSession.cpp
+       ${LIB}/FanLogic/ListReport.cpp
+       ${LIB}/FanLogic/ListMailbox.cpp
+       ${LIB}/FanLogic/ListRunner.cpp
        ${LIB}/LiftCommands/LiftCommands.cpp
        ${LIB}/MaintCore/MaintFsm.cpp
        ${LIB}/MaintCore/ValidityGate.cpp

@@ -5,6 +5,7 @@
 #include "Console.h"
 #include "FanMesh.h"
 #include "FanController.h"
+#include "ListRunner.h"
 #include "McuSpi.h"
 #include "McuUart.h"
 #include "TermRecord.h"
@@ -38,6 +39,12 @@ static McuSpi            s_spi;
 static char              s_trace[1536] = "";   // the last clip lease's MCU conversation (0.8.6: was 3 KB; heap is tight)
 static SemaphoreHandle_t s_linkLock = nullptr;   // the MCU task per iteration, or a clip lease
 static std::atomic<bool> s_linkUp{false};
+// 0.9.22: the clip list's runner (MCU task, inside the link lock). All zero
+// (.bss) until fanMcuStart attaches it; the mailbox it shares with the mesh
+// task takes s_lock, wrapped below (no mutex of its own, never nested).
+static fanlogic::ListRunner s_list;
+static void listTake() { xSemaphoreTake(s_lock, portMAX_DELAY); }
+static void listGive() { xSemaphoreGive(s_lock); }
 
 static uint32_t nowMs() { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -45,14 +52,20 @@ static int s_rxHigh = -1, s_syncHigh = -1;   // of 20 samples, refreshed every f
 static int s_rxDriven = -1, s_syncDriven = -1;  // same, with a pull-down instead of the pull-up
 
 static void publish() {
+  static uint32_t freeAt = 0, mcuFree = 0;       // this task's stack high-water mark (bytes), once a second
+  if (mcuFree == 0 || (uint32_t)(nowMs() - freeAt) >= 1000) {
+    freeAt = nowMs();
+    mcuFree = (uint32_t)uxTaskGetStackHighWaterMark(nullptr);   // bytes: StackType_t is uint8_t
+  }
   char last[48], diag[sizeof(s_diag)];
   s_link.lastRx(last, sizeof(last));
   snprintf(diag, sizeof(diag),
-           "#HL:FANDIAG st=%s rxb=%lu tx=%lu tries=%lu ans=%d rx5=%d/%d sync18=%d/%d rst=%d chg=%lu v0=%d txp=%d last=%s",
+           "#HL:FANDIAG st=%s rxb=%lu tx=%lu tries=%lu ans=%d rx5=%d/%d sync18=%d/%d rst=%d chg=%lu v0=%d txp=%d "
+           "hwm=%lu/%lu last=%s",
            s_fan.status().state == holofan::FanState::READY ? "READY" : "NOMCU", (unsigned long)s_link.rxBytes(),
            (unsigned long)s_link.txLines(), (unsigned long)s_fan.queryTries(), s_fan.mcuAnswered() ? 1 : 0, s_rxHigh,
            s_rxDriven, s_syncHigh, s_syncDriven, (int)esp_reset_reason(), (unsigned long)s_fan.unprompted(),
-           s_fan.bootVolume(), fanMeshTxDbm(), last);
+           s_fan.bootVolume(), fanMeshTxDbm(), (unsigned long)mcuFree, (unsigned long)fanMeshStackFree(), last);
   xSemaphoreTake(s_lock, portMAX_DELAY);
   s_status = s_fan.status();
   s_catalog = s_fan.catalog();
@@ -162,24 +175,49 @@ static void mcuTask(void*) {
   con("[fan] UART1 230400 up; waking the MCU");
   xSemaphoreTake(s_linkLock, portMAX_DELAY);
   s_fan.begin(nowMs());
+  s_list.boot(esp_reset_reason() == ESP_RST_POWERON);   // 0.9.22: a clip list from before an ESP reset
   xSemaphoreGive(s_linkLock);
   if (s_fan.status().state == holofan::FanState::NOMCU) con("[fan] MCU never answered get_setting (NOMCU)");
   report(last);
   publish();
   uint32_t nextBeat = nowMs() + McuUart::HEARTBEAT_PERIOD_MS;
+  // 0.9.22: while a clip list plays, MCU work starts only when its room fits
+  // before the next change (ListRunner::mayStart). The head of each queue is
+  // taken and held here until it may start; nothing behind it is taken
+  // meanwhile, so the order stays the queue's. A list's own start always
+  // goes, and the wait never passes the change. Held, not peeked: ESP-IDF
+  // keeps FreeRTOS in IRAM, and on the C2 IRAM and DRAM share one RAM, so
+  // xQueuePeek's 314 bytes would move .dram0.data and with it the .noinit
+  // records (FanMesh.cpp) the OTA from 0.9.21 must find where they were.
+  holofan::Cmd c;
+  bool holding = false;
+  char typed[fanlogic::MCU_LINE_MAX];
+  bool holdingRaw = false;
   for (;;) {
-    holofan::Cmd c;
-    bool got = xQueueReceive(s_queue, &c, pdMS_TO_TICKS(50)) == pdTRUE;
+    bool got = false;
+    if (!holding) holding = xQueueReceive(s_queue, &c, pdMS_TO_TICKS(s_list.waitMs(nowMs()))) == pdTRUE;
+    if (holding) {
+      if (c.type == holofan::CmdType::LIST_START || s_list.mayStart(fanlogic::listWorkForCmd(c), nowMs()))
+        got = true;
+      else
+        vTaskDelay(pdMS_TO_TICKS(s_list.waitMs(nowMs())) + 1);
+    }
     xSemaphoreTake(s_linkLock, portMAX_DELAY);   // blocks while a clip transfer holds the link
-    if (got) s_fan.execute(c, nowMs());
-    char typed[fanlogic::MCU_LINE_MAX];
-    if (xQueueReceive(s_raw, typed, 0) == pdTRUE) {
+    if (got) {
+      holding = false;
+      if (c.type == holofan::CmdType::LIST_START) s_list.take((uint32_t)c.param, fanMeshListBusy());
+      else s_fan.execute(c, nowMs());
+    }
+    s_list.tick();
+    if (!holdingRaw) holdingRaw = xQueueReceive(s_raw, typed, 0) == pdTRUE;
+    if (holdingRaw && s_list.mayStart(fanlogic::listWorkForRaw(typed), nowMs())) {
+      holdingRaw = false;
       bool changes = fanlogic::rawLineMayChange(typed);   // before runRaw: it splits the line in place
       runRaw(typed);
       if (changes) s_fan.forgetBaseline();       // an action may have changed anything; queries keep the baseline
     }
     VolReq vr;
-    if (xQueueReceive(s_vol, &vr, 0) == pdTRUE) {
+    if (s_list.mayStart(fanlogic::ListWork::ACTION, nowMs()) && xQueueReceive(s_vol, &vr, 0) == pdTRUE) {
       static char vtrace[640];
       s_link.traceStart(vtrace, sizeof(vtrace));
       int got = s_fan.setVolumeChecked(vr.v);
@@ -192,7 +230,7 @@ static void mcuTask(void*) {
       xSemaphoreGive(s_lock);
     }
     uint32_t now = nowMs();
-    if ((int32_t)(now - nextBeat) >= 0) {
+    if ((int32_t)(now - nextBeat) >= 0 && s_list.beatMay(now, nextBeat)) {   // a list's change may hold it
       s_rxHigh = s_link.highSamples(McuUart::PIN_RX_LINE, 20);
       s_syncHigh = s_link.highSamples(McuUart::PIN_SYNC_LINE, 20);
       s_rxDriven = s_link.highSamplesPulledDown(McuUart::PIN_RX_LINE, 20);
@@ -200,9 +238,16 @@ static void mcuTask(void*) {
       s_link.heartbeat();
       nextBeat = now + McuUart::HEARTBEAT_PERIOD_MS;
     }
-    s_fan.poll(nowMs());
+    s_fan.poll(nowMs(), s_list.pollAllow(nowMs()));
+    s_list.tick();
+    // A list "t" makes the MCU say "play file": those lines are the list's
+    // own (its clip line reports them), not news for the [mcu] mirror.
+    int own = s_list.takeOwnPlays();
     char ml[fanlogic::McuLogLines::MAX_CHARS + 1];
-    while (s_link.takeLog(ml, sizeof(ml))) con("[mcu] %s", ml);   // what the MCU says by itself (0.9.2)
+    while (s_link.takeLog(ml, sizeof(ml))) {      // what the MCU says by itself (0.9.2)
+      if (fanlogic::dropOwnPlayLine(ml, own)) continue;
+      con("[mcu] %s", ml);
+    }
     xSemaphoreGive(s_linkLock);
     reportMcuState();
     report(last);
@@ -217,6 +262,10 @@ void fanMcuStart() {
   s_vol = xQueueCreate(1, sizeof(VolReq));
   s_lock = xSemaphoreCreateMutex();
   s_linkLock = xSemaphoreCreateMutex();
+  // 0.9.22: before any task can touch them (the mesh task starts later).
+  fanMeshLists().attach(&fanMeshListRecord(), {listTake, listGive});
+  s_list.attach(&s_link, &s_fan, &fanMeshLists(), nowMs);
+  s_fan.setClock(nowMs);
   xTaskCreate(mcuTask, "mcu", 4608, nullptr, 4, nullptr);   // 0.9.18: was 6144; bench 2026-11-13: 3.0 KB used at most
 }
 
@@ -235,6 +284,8 @@ void fanMcuSnapshot(holofan::Status* status, holofan::Catalog* catalog) {
 bool fanMcuAnswered() { return s_answered; }
 
 void fanMcuHoldForRestart() { s_link.holdForRestart(); }
+
+bool fanMcuListMaintenance() { return s_list.endForMaintenance(); }
 
 void fanMcuDiag(char* out, size_t size) {
   if (!s_lock || size == 0) { if (size) out[0] = '\0'; return; }
@@ -317,6 +368,9 @@ void fanMcuRelease(bool refresh) {
   s_fan.endLease(refresh);                         // refresh = the lease touched the MCU: put back what changed (0.9.8)
   s_link.traceStop();
   s_link.parkCs();
+  // 0.9.22: a clip lease ends a clip list the runner took (why=upload); a
+  // start still in the queue is left to the runner (busy in maintenance).
+  fanMeshListEnd(holofan::ListWhy::UPLOAD, false);
   xSemaphoreGive(s_linkLock);
   if (refresh) fanMcuPost(holofan::Cmd(holofan::CmdType::CATALOG_REFRESH, 0));
 }

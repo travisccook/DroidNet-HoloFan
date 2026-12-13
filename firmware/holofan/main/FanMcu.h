@@ -18,6 +18,9 @@ bool fanMcuAnswered();
 // Right before a planned esp_restart(): hold the MCU link lines idle-high
 // through the reset (see McuUart::holdForRestart).
 void fanMcuHoldForRestart();
+// 0.9.22: the fan leaves the mesh for maintenance (maintLoop): any clip list
+// ends, why=maintenance (ListRunner::endForMaintenance). False if none did.
+bool fanMcuListMaintenance();
 // "#HL:FANDIAG ..." line for #HLFQ (any task): state, UART1 bytes in, lines
 // out, unanswered queries, and the last bytes the MCU sent (printable).
 void fanMcuDiag(char* out, size_t size);

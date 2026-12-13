@@ -2,12 +2,16 @@
 #include <atomic>
 #include <stdio.h>
 #include <string.h>
+#include "ClipList.h"
 #include "ConfigStoreIdf.h"
 #include "Console.h"
 #include "FanController.h"
 #include "FanMcu.h"
 #include "FanVersion.h"
 #include "LiftCommands.h"
+#include "ListMailbox.h"
+#include "ListRecord.h"
+#include "ListReport.h"
 #include "LoudTest.h"
 #include "MaintFsm.h"
 #include "MaintIdf.h"
@@ -86,6 +90,21 @@ static_assert(fanlogic::LOUD_RESULT_MS >= 2 * (fanlogic::ACT_SETTLE_MAX_MS +
                                                fanlogic::VOLUME_READS * (fanlogic::SETTING_TIMEOUT_MS +
                                                                          fanlogic::QUERY_SETTLE_MAX_MS)) + 5000,
               "LOUD_RESULT_MS must cover setVolumeChecked");
+// 0.9.22: the clip list the fan plays (ListRecord.h), kept through an ESP
+// reset so the list can resume. Defined above s_termRec for the reason given
+// there: it lands after the older records, so s_mv, s_rec and s_termRec keep
+// the addresses 0.9.21 gave them and the OTA from 0.9.21 still finds them.
+// Their addresses also move with IRAM: on the C2 IRAM and DRAM share one RAM,
+// and .dram0.data starts where IRAM ends. ESP-IDF keeps FreeRTOS in IRAM, so
+// a FreeRTOS function the image did not use before (xQueuePeek: 314 bytes)
+// moves every .noinit record. Compare build/holofan.map after any change.
+static __NOINIT_ATTR fanlogic::ListRecord s_listRec;
+// The one list, shared with the MCU task's runner under FanMcu's status lock.
+// Every member starts at zero (.bss); FanMcu attaches it before any task runs.
+static fanlogic::ListMailbox s_lists;
+static fanlogic::ListReport  s_listHead;            // the ring's oldest line, as last tried
+static uint8_t             s_listTries = 0;          // sendTerm tries s_listHead has had
+static std::atomic<uint32_t> s_meshFree{0};          // this task's stack high-water mark (bytes), once a second
 // 0.9.21: the WCB that last commanded the fan, kept like s_rec, so the next
 // boot can tell it "[fan] restarted (rst=N)" without waiting for a command.
 // Defined before s_rec and s_mv on purpose: the build lays .noinit out
@@ -135,6 +154,93 @@ static void reply(uint8_t sender, const char* text) {
   if (sender == LOCAL_SENDER) { printf("%s\n", text); return; }   // con() would cut it at CON_LINE_MAX
   if (!s_cfg.replies || !s_node.started()) return;
   s_node.broadcast(text);
+}
+
+// --- 0.9.22 clip lists (ClipList.h, ListMailbox.h): the start, the ends the
+// mesh task decides, #HLFI and the [list] lines.
+
+fanlogic::ListMailbox& fanMeshLists() { return s_lists; }
+fanlogic::ListRecord& fanMeshListRecord() { return s_listRec; }
+void fanMeshListEnd(holofan::ListWhy why, bool untakenToo) { s_lists.cancel(why, untakenToo); }
+bool fanMeshListBusy() { return s_loud.active() || sagRunning() || s_maint.state() != maint::State::MESH; }
+uint32_t fanMeshStackFree() { return s_meshFree.load(); }
+
+// A [list] line straight back to one node (an #HLFI answer, waiting,
+// already): RTERM, or printed when the console asked.
+static void sendListLine(const fanlogic::ListReport& r, const uint8_t* slots, int nSlots) {
+  char line[CON_LINE_MAX + 1];
+  if (fanlogic::formatListReport(r, slots, nSlots, line, sizeof(line)) < 0) return;
+  if (r.to == LOCAL_SENDER) printf("%s\n", line);
+  else s_node.sendTerm(r.to, line);
+}
+
+// The report ring's lines, oldest first, each to its list's starter: printed
+// on UART0 once (never through con(), so never mirrored a second time), then
+// sent as RTERM, up to LIST_REPORT_TRIES tries while sendTerm fails. A line
+// for the mesh waits while the node is not started (s_node.suspend() is what
+// stops the sending; the maintenance state is never looked at, so maintLoop's
+// pump still sends); a line for the console prints whenever. `all` empties
+// the ring now; else one try per call. Returns the lines sent on the mesh.
+static int pumpListReports(bool all) {
+  int sent = 0;
+  for (;;) {
+    fanlogic::ListReport r;
+    uint8_t slots[holofan::LIST_FAN_MAX];
+    int nSlots = 0;
+    if (!s_lists.peekReport(r, slots, nSlots)) break;
+    if (r.to != LOCAL_SENDER && !s_node.started()) break;
+    char line[CON_LINE_MAX + 1];
+    const bool fits = fanlogic::formatListReport(r, slots, nSlots, line, sizeof(line)) >= 0;   // every kind fits
+    if (s_listTries == 0 || memcmp(&r, &s_listHead, sizeof(r)) != 0) {   // not tried yet (a full ring may
+      s_listHead = r;                                                      // have dropped the line tried)
+      s_listTries = 0;
+      if (fits) printf("%s\n", line);
+    }
+    bool done = !fits || r.to == LOCAL_SENDER;
+    if (!done && s_node.sendTerm(r.to, line)) {
+      done = true;
+      sent++;
+    }
+    if (done || ++s_listTries >= fanlogic::LIST_REPORT_TRIES) {
+      s_lists.popReport();
+      s_listTries = 0;
+    }
+    if (!all) break;
+  }
+  return sent;
+}
+
+// An end the mesh task decides (the end rule, #HLFF, another list): the
+// ended line goes out now, behind any line already waiting in the ring.
+static void endList(holofan::ListWhy why) {
+  if (s_lists.cancel(why)) pumpListReports(true);
+}
+
+// #HLFH. The same list again is answered (already, waiting) and changes
+// nothing. Another list ends the one before it (that ended goes out first) and
+// goes to the MCU task's runner with its generation; a full MCU queue
+// refuses it as busy. While the fan is not READY the starter hears waiting.
+static void runListStart(const holofan::ListRequest& req, uint8_t sender) {
+  const fanlogic::ListPutResult put = s_lists.put(req, sender, nowMs());
+  if (put.kind != fanlogic::ListPut::NEW) {
+    sendListLine(put.reply, nullptr, 0);
+    return;
+  }
+  pumpListReports(true);
+  if (!fanMcuPost(holofan::Cmd(holofan::CmdType::LIST_START, (int)put.gen))) {
+    s_lists.refuse(put.gen, holofan::ListRefuse::BUSY);
+    pumpListReports(true);
+    return;
+  }
+  if (!fanMcuReady()) sendListLine(put.reply, nullptr, 0);
+}
+
+// #HLFI: what the list is doing, to the asker.
+static void answerListInfo(uint8_t sender) {
+  uint8_t slots[holofan::LIST_FAN_MAX];
+  int nSlots = 0;
+  const fanlogic::ListReport r = s_lists.answer(nowMs(), sender, slots, nSlots);
+  sendListLine(r, slots, nSlots);
 }
 
 // Wi-Fi must be started. The radio keeps to steps (2, 5, 7, 8.5, 11, 13, 14,
@@ -283,6 +389,7 @@ static void runFan(const holofan::Cmd& c, uint8_t sender) {
     case holofan::CmdType::STATUS: {
       holofan::Status s;
       fanMcuSnapshot(&s, nullptr);
+      s_lists.statusField(s.listPos, s.listCount);   // list=<p>/<n>, or list=- (0.9.22)
       if (holofan::formatStatus(s, out, sizeof(out)) > 0) reply(sender, out);
       return;
     }
@@ -478,6 +585,11 @@ static void maintLoop() {
       s_serveFailed = false;
       con("[maint] leaving mesh, joining profile %u (%s)", s_maint.profile(), s_cfg.profile[s_maint.profile() - 1].ssid);
       fanlogic::termRecordSetMaint(s_termRec, true);   // a restart from here on says ", in maintenance"
+      // 0.9.22: the only place maintenance ends a clip list (a held or a
+      // refused #HLZX leaves it running); its ended line leaves while the
+      // radio is up, with time to go before s_radio.stop() deinits ESP-NOW.
+      fanMcuListMaintenance();
+      if (pumpListReports(true) > 0) vTaskDelay(pdMS_TO_TICKS(50));
       s_node.suspend();
       if (s_radioUp) { s_radio.stop(); s_radioUp = false; }
       waitMaintVolume();
@@ -553,10 +665,13 @@ static void runZ(const nodecfg::ZCmd& z, uint8_t sender) {
 // #HLFX<cmd> [args]: one raw line to the MCU (debug). Over the mesh only
 // read/playback commands pass (rawMeshLineAllowed: never v, u, w, y, and no
 // volume above VOLUME_MAX); the reply is printed with con(), so it reaches
-// the sender as an RTERM line.
+// the sender as an RTERM line. 0.9.22: a line that may change something ends
+// the clip list first (why=#HLFX); a query leaves it running.
 static bool runRawFromMesh(const char* rest) {
   while (*rest == ' ') rest++;                       // "#HLFX m 1" and "#HLFXm 1" both work
   if (!fanlogic::rawMeshLineAllowed(rest)) { con("[mcu] refused over the mesh: %s", rest); return true; }
+  const holofan::ListWhy why = holofan::listEndForRaw(rest);
+  if (why != holofan::ListWhy::NONE) endList(why);
   if (!fanMcuRaw(rest)) con("[mcu] busy");
   return true;
 }
@@ -564,12 +679,23 @@ static bool runRawFromMesh(const char* rest) {
 // Returns whether the line was one of ours (#HLF..., #HLZ...): only those
 // make the sender the RTERM target (0.9.7: mesh broadcasts such as the
 // HoloLifter's "#HL:STATUS" replies reach popCommand too).
+// 0.9.22: the clip list's three commands are read before the rest
+// (parseCommand never returns them), and every #HLF action ends the list
+// before it runs (the end rule, ClipList.h).
 static bool dispatch(uint8_t sender, char* raw) {
   char* line = lift::normalizeLine(raw);
+  holofan::ListRequest req;
+  if (holofan::parseListStart(line, req)) { runListStart(req, sender); return true; }
+  if (holofan::isListStop(line)) { endList(holofan::ListWhy::HLFF); return true; }
+  if (holofan::isListInfo(line)) { answerListInfo(sender); return true; }
   if (strncmp(line, "#HLFX", 5) == 0) { runRawFromMesh(line + 5); return true; }
   holofan::Cmd fc;
   nodecfg::ZCmd zc;
-  if (holofan::parseCommand(line, fc)) { runFan(fc, sender); return true; }
+  if (holofan::parseCommand(line, fc)) {
+    if (holofan::listEnds(fc)) endList(holofan::listEndFor(fc));
+    runFan(fc, sender);
+    return true;
+  }
   if (nodecfg::parseZ(line, zc)) { runZ(zc, sender); return true; }
   if (sender == LOCAL_SENDER) con("#HL:ERROR badcmd (%s)", line);
   return false;
@@ -596,7 +722,12 @@ static void handleConsole(char* line) {
     printf("%s\n", out);                            // longer than one RTERM line
     return;
   }
-  if (strncmp(line, "mcu ", 4) == 0) { if (!fanMcuRaw(line + 4)) con("[mcu] busy"); return; }
+  if (strncmp(line, "mcu ", 4) == 0) {
+    const holofan::ListWhy why = holofan::listEndForRaw(line + 4);   // as the same line from the mesh (0.9.22)
+    if (why != holofan::ListWhy::NONE) endList(why);
+    if (!fanMcuRaw(line + 4)) con("[mcu] busy");
+    return;
+  }
   if (strncmp(line, "mesh", 4) != 0 || (line[4] != '\0' && line[4] != ' ')) {
     con("unknown command (help)");
     return;
@@ -743,7 +874,12 @@ static void meshTask(void*) {
   uint8_t sender;
   char line[wcb::COMMAND_FIELD + 1];
   char typed[CON_LINE_MAX + 1];
+  uint32_t stackAt = nowMs() - 1000;               // the first pass reads the high-water mark
   for (;;) {
+    if ((uint32_t)(nowMs() - stackAt) >= 1000) {   // #HLFQ's hwm= (0.9.22)
+      stackAt = nowMs();
+      s_meshFree.store((uint32_t)uxTaskGetStackHighWaterMark(nullptr));   // bytes: StackType_t is uint8_t
+    }
     gateLoop();
     cyclesLoop();
     s_node.poll();
@@ -753,6 +889,7 @@ static void meshTask(void*) {
     if (s_restartTo && s_node.started()) {
       if (s_node.sendTerm(s_restartTo, s_restartLine) || --s_restartTries == 0) s_restartTo = 0;
     }
+    pumpListReports(false);                        // 0.9.22: the clip list's [list] lines, one try a pass
     for (int i = 0; i < CMDS_PER_LOOP && s_maint.state() == maint::State::MESH && s_node.popCommand(sender, line, sizeof(line)); i++) {
       s_deferSaid = false;
       if (!dispatch(sender, line)) continue;      // not ours: neither the RTERM target nor the reset report
