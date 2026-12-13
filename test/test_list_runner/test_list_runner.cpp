@@ -1,5 +1,6 @@
 #include <unity.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <string>
 #include <type_traits>
@@ -103,6 +104,28 @@ struct Rig {
     for (auto& l : reports())
       if (l.find("[list] ended") == 0) return true;
     return false;
+  }
+  // L3 from before an ESP reset: its entries, a pool of all three names and the position, sealed, and the
+  // mailbox attached to it again, as a boot does.
+  void seal(uint8_t cur, uint16_t lap, uint8_t next, uint16_t nextLap, uint8_t starter = 7) {
+    ListRequest req{};
+    TEST_ASSERT_TRUE(holofan::parseListStart(L3, req));
+    memset(&rec, 0, sizeof(rec));
+    rec.id = req.id;
+    rec.starter = starter;
+    rec.early = req.early;
+    rec.count = req.count;
+    memcpy(rec.slot, req.slot, sizeof(rec.slot));
+    memcpy(rec.frames, req.frames, sizeof(rec.frames));
+    static const char pool[] = "21-Imperial.bin\0" "16-Cantina.bin\0" "10-Logo.bin";
+    memcpy(rec.names, pool, sizeof(pool));
+    rec.cur = cur;
+    rec.lap = lap;
+    rec.next = next;
+    rec.nextLap = nextLap;
+    listRecordSeal(rec);
+    TEST_ASSERT_TRUE(listRecordValid(rec));
+    box.attach(&rec, FakeLock);
   }
 };
 
@@ -523,6 +546,62 @@ void test_end_for_maintenance() {
   TEST_ASSERT_FALSE(r.run.endForMaintenance());
 }
 
+// Task 10: boot, resume and power-on.
+void test_reset_resumes_the_current_clip() {
+  Rig r; r.seal(1, 2, 2, 2);                               // 16 plays, 10 next
+  r.mcu.playinfo = "PlayInfo \"16-Cantina.bin\" playing 2 9\n";
+  r.run.boot(false);                                       // READY: boot reads and decides at once
+  uint32_t due = listResumeDue(r.fan.playAskedAt(), 9400, 2);
+  r.loopFor(10);
+  std::string rep = r.reports().at(0);
+  TEST_ASSERT_EQUAL_STRING("[list] resumed id=bbcf7e57 pos=2/3 lap=2 slot=16 next=", rep.substr(0, 54).c_str());
+  TEST_ASSERT_TRUE(strtoul(rep.c_str() + 54, nullptr, 10) <= 9400 - 3 * LIST_PROGRESS_STEP_MS);
+  r.loopFor(9400);
+  TEST_ASSERT_EQUAL_UINT32(due, r.mcu.times("t 10-Logo.bin\n").at(0));
+  TEST_ASSERT_EQUAL(0, r.mcu.count("i\n"));                // a resume sends no i
+}
+void test_reset_resumes_the_next_clip() {
+  Rig r; r.seal(1, 2, 2, 2); r.mcu.playinfo = "PlayInfo \"10-Logo.bin\" playing 0 2\n";
+  r.run.boot(false); r.loopFor(10);
+  TEST_ASSERT_NOT_NULL(strstr(r.reports().at(0).c_str(), "resumed id=bbcf7e57 pos=3/3 lap=2 slot=10"));
+}
+void test_reset_with_another_clip_ends_reset() {
+  Rig r; r.seal(1, 2, 2, 2); r.mcu.playinfo = "PlayInfo \"15-Holo.bin\" playing 2 9\n";
+  r.run.boot(false); r.loopFor(10);
+  TEST_ASSERT_EQUAL_STRING("[list] ended id=bbcf7e57 why=reset pos=2/3 lap=2", r.reports().at(0).c_str());
+  TEST_ASSERT_FALSE(listRecordValid(r.rec)); TEST_ASSERT_EQUAL(0, r.mcu.count("t 10-Logo.bin\n"));
+}
+void test_reset_waits_for_ready_up_to_10_s() {
+  Rig r; r.seal(1, 2, 2, 2); r.mcu.silent = true; r.fan.begin(r.mcu.now);
+  r.run.boot(false); r.loopFor(9000);
+  TEST_ASSERT_TRUE(r.reports().empty());
+  r.loopFor(1500);
+  TEST_ASSERT_EQUAL_STRING("[list] ended id=bbcf7e57 why=reset pos=2/3 lap=2", r.reports().at(0).c_str());
+}
+void test_power_on_reports_same_new_or_dash() {
+  Rig a; a.seal(1, 2, 2, 2); a.mcu.playinfo = "PlayInfo \"16-Cantina.bin\" playing 2 9\n";
+  a.run.boot(true); a.loopFor(10);
+  TEST_ASSERT_EQUAL_STRING("[list] ended id=bbcf7e57 why=power pos=2/3 lap=2 mcu=same", a.reports().at(0).c_str());
+  Rig b; b.seal(1, 2, 2, 2); b.mcu.setting = "setting off all 2 3 164 F-S12\n"; b.fan.begin(b.mcu.now);
+  b.run.boot(true); b.loopFor(10);
+  TEST_ASSERT_NOT_NULL(strstr(b.reports().at(0).c_str(), "why=power pos=2/3 lap=2 mcu=new"));
+  Rig c; c.seal(1, 2, 2, 2); c.mcu.silent = true; c.fan.begin(c.mcu.now);
+  c.run.boot(true); c.loopFor(10);
+  TEST_ASSERT_NOT_NULL(strstr(c.reports().at(0).c_str(), "why=power pos=2/3 lap=2 mcu=-"));
+  for (Rig* x : {&a, &b, &c}) TEST_ASSERT_EQUAL(0, x->mcu.count("t 10-Logo.bin\n"));
+}
+void test_no_record_boots_quietly() {
+  Rig r; r.run.boot(true); r.loopFor(10);
+  TEST_ASSERT_TRUE(r.reports().empty()); TEST_ASSERT_EQUAL(ListState::IDLE, r.box.state());
+}
+void test_a_command_before_the_decision_wins() {
+  Rig r; r.seal(1, 2, 2, 2); r.mcu.silent = true; r.fan.begin(r.mcu.now);
+  r.run.boot(false); r.box.cancel(ListWhy::HLFT); r.mcu.silent = false; r.loopFor(11000);
+  auto rep = r.reports();
+  TEST_ASSERT_EQUAL(1, (int)rep.size());
+  TEST_ASSERT_EQUAL_STRING("[list] ended id=bbcf7e57 why=#HLFT pos=2/3 lap=2", rep[0].c_str());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_start_reports_started_then_changes_then_loop_one);
@@ -567,5 +646,12 @@ int main(int, char**) {
   RUN_TEST(test_nomcu_ends_the_list);
   RUN_TEST(test_mirror_drops_only_own_play_lines);
   RUN_TEST(test_end_for_maintenance);
+  RUN_TEST(test_reset_resumes_the_current_clip);
+  RUN_TEST(test_reset_resumes_the_next_clip);
+  RUN_TEST(test_reset_with_another_clip_ends_reset);
+  RUN_TEST(test_reset_waits_for_ready_up_to_10_s);
+  RUN_TEST(test_power_on_reports_same_new_or_dash);
+  RUN_TEST(test_no_record_boots_quietly);
+  RUN_TEST(test_a_command_before_the_decision_wins);
   return UNITY_END();
 }

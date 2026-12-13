@@ -78,7 +78,86 @@ void ListRunner::attach(McuLink* link, FanController* fan, ListMailbox* box, Now
 
 uint32_t ListRunner::clock() const { return now_ ? now_() : 0; }
 
-void ListRunner::boot(bool powerOn) { (void)powerOn; }
+// A record from before the reset is what the mailbox's attach left: STARTING,
+// taken, with the record valid. A start the mesh task put since has an
+// untaken request and a cleared record, and waits for its own take.
+void ListRunner::boot(bool powerOn) {
+  if (!box_ || !link_ || !fan_) return;
+  const uint32_t gen = box_->gen();
+  if (box_->state() != ListState::STARTING || !box_->current(gen) || !listRecordValid(box_->record())) return;
+  gen_ = gen;
+  acceptedAt_ = clock();                               // the READY wait runs from here
+  dueAt_ = 0;
+  lastSend_ = 0;
+  changedAt_ = 0;
+  seenParsed_ = fan_->playParsed();
+  misses_ = 0;
+  changeDone_ = false;
+  doubt_ = false;
+  loopSent_ = false;
+  if (powerOn || fan_->status().state == FanState::READY) {
+    decide(powerOn);                                   // a power-on never waits: NOMCU is mcu=-
+    return;
+  }
+  step_ = Step::BOOTING;
+}
+
+// FL§5.12/§5.13 by listBootFor. The read is a poll's (settle if silent); its
+// send time is t_ask for the resume's timing. A resume commits the entry the
+// MCU plays, due from PlayInfo's progress, and sends no "i": the MCU is in loop
+// one already, so loop all seen later is taken, as after the list's own "i".
+// A stale generation (a command ended the list first) commits nothing.
+void ListRunner::decide(bool powerOn) {
+  step_ = Step::IDLE;
+  ListMcuView mcu{};
+  PlayInfo p;
+  uint32_t tAsk = 0;
+  if (fan_->status().state == FanState::READY) {
+    const int got = fan_->readPlay(p, true, &tAsk);
+    mcu.answered = got >= 0;                           // parsed or not, the MCU answered
+    mcu.loopKnown = fan_->loopKnown();
+    mcu.loopAll = fan_->status().loopAll;
+    mcu.playing = got == 1 && p.playing;
+    mcu.name = got == 1 ? p.name : nullptr;
+  }
+  ListRecord& rec = box_->record();
+  const ListBoot kind = listBootFor(rec, powerOn, mcu);   // NONE: an end cleared the record meanwhile
+  switch (kind) {
+    case ListBoot::RESET: end(ListWhy::RESET); return;
+    case ListBoot::POWER_SAME: box_->finish(gen_, ListWhy::POWER, ListMcu::SAME); return;
+    case ListBoot::POWER_NEW: box_->finish(gen_, ListWhy::POWER, ListMcu::NEW); return;
+    case ListBoot::POWER_NOMCU: box_->finish(gen_, ListWhy::POWER, ListMcu::DASH); return;
+    case ListBoot::RESUME_CURRENT: case ListBoot::RESUME_NEXT: break;
+    case ListBoot::NONE: return;
+  }
+  const bool current = kind == ListBoot::RESUME_CURRENT;
+  const int entry = current ? rec.cur : rec.next;      // the entry the MCU plays
+  const uint16_t lap = current ? rec.lap : rec.nextLap;
+  uint16_t nextLap = current ? rec.nextLap : lap;
+  const int next = current ? rec.next : listNextKept(rec, entry, nextLap);
+  const char* name = listNameFor(rec, rec.slot[entry]);
+  if (next < 0 || !name) {                             // not reached: listBootFor found entry's name
+    end(ListWhy::RESET);
+    return;
+  }
+  const uint32_t dueAt = listResumeDue(tAsk, holofan::listPlayMs(rec.frames[entry], rec.early), p.progress);
+  ListReport rep{};
+  rep.kind = ListKind::RESUMED;
+  rep.pos = (uint8_t)listPosOf(rec, entry);
+  rep.count = (uint8_t)listKept(rec);
+  rep.slot = rec.slot[entry];
+  rep.lap = lap;
+  const int32_t left = (int32_t)(dueAt - clock());
+  rep.ms = left > 0 ? (uint32_t)left : 0;              // next=: 0 when the change is already due
+  const ListProgress pr{(uint8_t)entry, (uint8_t)next, lap, nextLap, dueAt, ListState::PLAYING};
+  if (!box_->commit(gen_, pr, &rep)) return;
+  fan_->noteOwnClip(name);
+  dueAt_ = dueAt;
+  lastSend_ = tAsk;                                    // readings count from LIST_READ_AFTER_MS after this read
+  seenParsed_ = fan_->playParsed();                    // the boot's own read is no reading
+  loopSent_ = true;
+  step_ = Step::RUNNING;
+}
 
 void ListRunner::take(uint32_t gen, bool busy) {
   if (!box_ || !box_->current(gen)) return;            // an older generation: a newer list or an end came since
@@ -105,6 +184,11 @@ void ListRunner::tick() {
   if (step_ == Step::IDLE || !box_ || !link_ || !fan_) return;
   if (!box_->current(gen_)) {                          // ended meanwhile (a command, a lease, another list)
     step_ = Step::IDLE;
+    return;
+  }
+  if (step_ == Step::BOOTING) {                        // the boot's read waits for READY
+    if (fan_->status().state == FanState::READY) decide(false);
+    else if (due(clock(), acceptedAt_ + LIST_READY_WAIT_MS)) end(ListWhy::RESET);   // no READY in time
     return;
   }
   if (step_ == Step::TAKEN) {

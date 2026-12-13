@@ -41,6 +41,15 @@
 // left before the change: no "t" goes out on a doubt. Loop all at a settings
 // read after the list's own "i" (taken). The fan going NOMCU (nomcu).
 //
+// At boot (FL§5.12, §5.13), with a list record from before the reset (the
+// mailbox STARTING, taken): one PlayInfo read and listBootFor's decision. A
+// power-on decides at once (mcu=- when the fan is NOMCU) and always ends the
+// list, why=power. Any other reset reads when the fan is READY, waiting in
+// tick() up to LIST_READY_WAIT_MS after boot() (else why=reset), and resumes
+// the entry the MCU plays (the current one, or the next when a change went
+// just before the reset), timed from PlayInfo's progress, with no "i"; any
+// other clip ends it, why=reset. A command that ends the list first wins.
+//
 // The mailbox's generation is checked before every list "t". Every member
 // starts at zero, so a static runner lands in .bss; attach() sets the
 // pointers and the clock at run time.
@@ -79,7 +88,7 @@ bool dropOwnPlayLine(const char* line, int& own);
 class ListRunner {                                    // every member starts at zero
  public:
   void attach(McuLink* link, FanController* fan, ListMailbox* box, NowFn now);
-  void boot(bool powerOn);                            // once, after FanController::begin (Task 10)
+  void boot(bool powerOn);                            // once, after FanController::begin, before any take
   void take(uint32_t gen, bool busy);                 // a LIST_START from the queue
   void tick();                                        // every MCU task pass
   // True with no change ahead (no list, waiting for READY, or the list ended
@@ -93,9 +102,13 @@ class ListRunner {                                    // every member starts at 
   bool endForMaintenance();                           // any task: cancel(MAINTENANCE)
 
  private:
-  enum class Step : uint8_t { IDLE, TAKEN, RUNNING }; // TAKEN: the capture waits for READY
+  // TAKEN: the capture waits for READY; BOOTING: the boot's read waits for READY.
+  enum class Step : uint8_t { IDLE, TAKEN, RUNNING, BOOTING };
   uint32_t clock() const;
   void capture();
+  // The boot's PlayInfo read (none when the fan is NOMCU) and the boot table's
+  // decision for the record from before the reset.
+  void decide(bool powerOn);
   // The record's next entry, its first "t" sent at `now` (late: now minus
   // dueAt_). False when the list is no longer this runner's afterwards.
   bool change(uint32_t now);
@@ -113,7 +126,7 @@ class ListRunner {                                    // every member starts at 
   ListMailbox* box_;
   NowFn now_;
   uint32_t gen_;                                      // the list the runner works on
-  uint32_t acceptedAt_;                               // when the mesh task accepted it
+  uint32_t acceptedAt_;                               // when the mesh task accepted it (BOOTING: when boot ran)
   uint32_t dueAt_;                                    // when the next change is due
   uint32_t lastSend_;                                 // the last list "t" sent
   uint32_t changedAt_;                                // when the last change finished (beatMay)
