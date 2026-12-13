@@ -63,6 +63,10 @@ class McuLogLines {
   uint32_t dropped_ = 0;
 };
 
+// A clip line's slot: NN when line starts with NN- or NN_ (exactly two
+// digits) and isClipName(line), else -1. The one rule #HLFT and #HLFH use.
+int clipLineSlot(const char* line);
+
 // #HLFT<NN> (0.9.3): the first clip name in the MCU's "s" listing that starts
 // with NN- or NN_ (exactly two digits) and isClipName, fed in pieces as the
 // listing arrives (lines end at LF or CR; finish() takes a last line
@@ -87,6 +91,39 @@ class SlotFinder {
   bool over_ = false;                  // the line is longer than a clip name may be
   char name_[holofan::CLIP_NAME_MAX + 1] = {0};
   bool found_ = false;
+};
+
+// #HLFH (0.9.22): SlotFinder's rule for every distinct slot of a list at
+// once, over one streamed "s" listing: per slot the first name in listing
+// order (clipLineSlot), kept whole. Each name found is appended to pool with
+// one NUL; when room is left the byte after it is set to 0, so the pool ends
+// at an empty string or at its last byte. A slot already found is never
+// replaced, so a second read (feed again after finish) adds only the slots
+// still missing. A name that would run past poolSize sets full() and is not
+// stored. slots holds n distinct slots (0..99) and must outlive the finder.
+class SlotNames {
+ public:
+  SlotNames(const uint8_t* slots, int n, char* pool, size_t poolSize);   // sets pool[0] = 0
+  void feed(const char* b, size_t n);
+  void finish();                       // ends the last line; feed may continue (the second read)
+  bool found(uint8_t slot) const;
+  int  missing() const;                // slots still without a name
+  bool full() const { return full_; }  // a name did not fit: the list is refused why=names
+  static void feedThunk(void* ctx, const char* b, size_t n) { static_cast<SlotNames*>(ctx)->feed(b, n); }
+
+ private:
+  void endLine();
+  bool wanted(int slot) const;
+  const uint8_t* slots_;
+  int n_;
+  char* pool_;
+  size_t poolSize_;
+  size_t used_ = 0;                    // pool bytes taken, NULs included
+  char cur_[holofan::CLIP_NAME_MAX + 1] = {0};
+  size_t len_ = 0;
+  bool over_ = false;                  // the line is longer than a clip name may be
+  bool full_ = false;
+  uint8_t found_[13] = {0};            // one bit per slot 0..99
 };
 
 // A clip name we can put on the wire and keep in the catalog: 5..63 bytes of

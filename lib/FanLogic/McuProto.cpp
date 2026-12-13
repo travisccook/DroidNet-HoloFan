@@ -120,10 +120,65 @@ void SlotFinder::endLine() {
     memcpy(name_, cur_, len_ + 1);
     found_ = true;
   }
-  if (!found_ && !over_ && len_ >= 3 && slot_ >= 0 && slot_ <= 99 && cur_[0] == '0' + slot_ / 10 &&
-      cur_[1] == '0' + slot_ % 10 && (cur_[2] == '-' || cur_[2] == '_') && isClipName(cur_)) {
+  // slot_ >= 0: the exact-name finder (slot_ -1) must never match a line clipLineSlot refuses.
+  if (!found_ && !over_ && slot_ >= 0 && clipLineSlot(cur_) == slot_) {
     memcpy(name_, cur_, len_ + 1);
     found_ = true;
+  }
+  len_ = 0;
+  over_ = false;
+}
+
+int clipLineSlot(const char* line) {
+  if (!line || line[0] < '0' || line[0] > '9' || line[1] < '0' || line[1] > '9') return -1;
+  if (line[2] != '-' && line[2] != '_') return -1;
+  if (!isClipName(line)) return -1;
+  return (line[0] - '0') * 10 + (line[1] - '0');
+}
+
+SlotNames::SlotNames(const uint8_t* slots, int n, char* pool, size_t poolSize)
+    : slots_(slots), n_(n > 0 && slots ? n : 0), pool_(pool), poolSize_(pool ? poolSize : 0) {
+  if (poolSize_ > 0) pool_[0] = '\0';
+}
+
+void SlotNames::feed(const char* b, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    char c = b[i];
+    if (c == '\n' || c == '\r') { endLine(); continue; }
+    if (len_ < holofan::CLIP_NAME_MAX) cur_[len_++] = c;
+    else over_ = true;
+  }
+}
+
+void SlotNames::finish() { endLine(); }
+
+bool SlotNames::wanted(int slot) const {
+  for (int i = 0; i < n_; i++)
+    if (slots_[i] == slot) return true;
+  return false;
+}
+
+bool SlotNames::found(uint8_t slot) const { return slot <= 99 && (found_[slot / 8] & (1u << (slot % 8))); }
+
+int SlotNames::missing() const {
+  int m = 0;
+  for (int i = 0; i < n_; i++)
+    if (!found(slots_[i])) m++;
+  return m;
+}
+
+void SlotNames::endLine() {
+  cur_[len_] = '\0';
+  int slot = over_ ? -1 : clipLineSlot(cur_);
+  if (slot >= 0 && !found((uint8_t)slot) && wanted(slot)) {
+    if (len_ + 1 > poolSize_ - used_) {
+      full_ = true;                                      // never stored cut short
+    } else {
+      memcpy(pool_ + used_, cur_, len_ + 1);
+      used_ += len_ + 1;
+      if (used_ < poolSize_) pool_[used_] = '\0';        // the pool ends at an empty string
+      found_[slot / 8] |= (uint8_t)(1u << (slot % 8));
+    }
   }
   len_ = 0;
   over_ = false;

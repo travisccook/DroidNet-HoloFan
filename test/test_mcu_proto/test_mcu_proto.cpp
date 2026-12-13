@@ -348,6 +348,55 @@ void test_name_finder_matches_exactly() {
   TEST_ASSERT_TRUE(h.found());
 }
 
+// 0.9.22 lists: one rule for a clip line's slot (#HLFT and #HLFH), and one
+// streamed listing that finds the first name of every slot a list plays.
+void test_clip_line_slot() {
+  TEST_ASSERT_EQUAL(5, clipLineSlot("05-A.bin")); TEST_ASSERT_EQUAL(5, clipLineSlot("05_A.bin"));
+  TEST_ASSERT_EQUAL(-1, clipLineSlot("5-A.bin")); TEST_ASSERT_EQUAL(-1, clipLineSlot("05A.bin"));
+  TEST_ASSERT_EQUAL(-1, clipLineSlot("05-a b.bin")); TEST_ASSERT_EQUAL(-1, clipLineSlot("mculog:play file."));
+}
+void test_slot_names_first_in_listing_order_in_pieces() {
+  const uint8_t slots[] = {21, 16}; char pool[512] = {0};
+  SlotNames s(slots, 2, pool, sizeof(pool));
+  const char* l = "mculog:x\n21-A.bin\n21_B.bin\n16-C.bin\n";
+  s.feed(l, 7); s.feed(l + 7, strlen(l) - 7); s.finish();
+  TEST_ASSERT_TRUE(s.found(21)); TEST_ASSERT_TRUE(s.found(16)); TEST_ASSERT_EQUAL(0, s.missing());
+  TEST_ASSERT_EQUAL_STRING("21-A.bin", pool); TEST_ASSERT_EQUAL_STRING("16-C.bin", pool + 9);
+}
+void test_slot_names_second_read_adds_missing_only() {
+  const uint8_t slots[] = {21, 16}; char pool[512] = {0};
+  SlotNames s(slots, 2, pool, sizeof(pool));
+  s.feed("21-A.bin\n", 9); s.finish();
+  TEST_ASSERT_EQUAL(1, s.missing());
+  s.feed("21-Z.bin\n16-C.bin", 17); s.finish();                      // last line without LF
+  TEST_ASSERT_EQUAL(0, s.missing()); TEST_ASSERT_EQUAL_STRING("21-A.bin", pool);
+  TEST_ASSERT_EQUAL_STRING("16-C.bin", pool + 9);
+}
+void test_slot_names_pool_exact_fit_and_overflow() {
+  uint8_t slots[9]; std::string l; char pool[512];
+  for (int i = 0; i < 9; i++) {
+    slots[i] = (uint8_t)i;
+    char n[64]; snprintf(n, sizeof(n), "%02d-%s.bin", i, std::string(56, 'a').c_str());   // 63 characters
+    l += n; l += "\n";
+  }
+  pool[0] = 0; SlotNames eight(slots, 8, pool, sizeof(pool));
+  eight.feed(l.data(), l.size()); eight.finish();
+  TEST_ASSERT_FALSE(eight.full()); TEST_ASSERT_EQUAL(0, eight.missing());            // 8 x 64 = 512
+  pool[0] = 0; SlotNames nine(slots, 9, pool, sizeof(pool));
+  nine.feed(l.data(), l.size()); nine.finish();
+  TEST_ASSERT_TRUE(nine.full());
+}
+// A line longer than a clip name may be is never kept cut short (the SlotFinder rule).
+void test_slot_names_skip_a_line_longer_than_a_clip_name() {
+  const uint8_t slots[] = {4}; char pool[512];
+  SlotNames s(slots, 1, pool, sizeof(pool));
+  std::string l = "04-" + std::string(70, 'x') + ".bin\n04-Short.bin\n";
+  s.feed(l.data(), l.size()); s.finish();
+  TEST_ASSERT_TRUE(s.found(4)); TEST_ASSERT_FALSE(s.found(5)); TEST_ASSERT_FALSE(s.full());
+  TEST_ASSERT_EQUAL_STRING("04-Short.bin", pool);
+  TEST_ASSERT_EQUAL(0, pool[13]);                                     // the pool ends at an empty string
+}
+
 void test_raw_line_may_change() {
   TEST_ASSERT_FALSE(rawLineMayChange("get_setting"));
   TEST_ASSERT_FALSE(rawLineMayChange("  get_playinfo"));
@@ -365,6 +414,11 @@ int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_raw_line_may_change);
   RUN_TEST(test_name_finder_matches_exactly);
+  RUN_TEST(test_clip_line_slot);
+  RUN_TEST(test_slot_names_first_in_listing_order_in_pieces);
+  RUN_TEST(test_slot_names_second_read_adds_missing_only);
+  RUN_TEST(test_slot_names_pool_exact_fit_and_overflow);
+  RUN_TEST(test_slot_names_skip_a_line_longer_than_a_clip_name);
   RUN_TEST(test_slot_finds_dash_and_underscore);
   RUN_TEST(test_slot_first_match_wins);
   RUN_TEST(test_slot_needs_exactly_two_digits);
