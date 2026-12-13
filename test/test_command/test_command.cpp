@@ -1,7 +1,10 @@
 #include <unity.h>
 #include <stdio.h>
+#include <string.h>
 #include <initializer_list>
 #include "command.h"
+#include "ClipList.h"
+#include "LiftCommands.h"
 
 using namespace holofan;
 
@@ -203,6 +206,90 @@ void test_loop_and_switcher_take_one_character() {
 }
 void test_wrong_prefix_fails() { Cmd c; TEST_ASSERT_FALSE(parseCommand("#HLU", c)); TEST_ASSERT_FALSE(parseCommand("garbage", c)); TEST_ASSERT_FALSE(parseCommand("#HLF", c)); }
 
+// Clip lists (0.9.22): the #HLFH grammar, the list id, the play time and the
+// end rule. The vectors are the contract's (C2 section 11).
+void test_list_start_vector_8_entries() {
+  ListRequest r;
+  TEST_ASSERT_TRUE(parseListStart("#HLFH60210120160290100096150150300110130153390200010100", r));
+  TEST_ASSERT_EQUAL(8, r.count); TEST_ASSERT_EQUAL(60, r.early);
+  TEST_ASSERT_EQUAL(21, r.slot[0]); TEST_ASSERT_EQUAL(120, r.frames[0]);
+  TEST_ASSERT_EQUAL(1, r.slot[7]); TEST_ASSERT_EQUAL(100, r.frames[7]);
+  TEST_ASSERT_EQUAL_HEX32(0x384e743d, r.id);
+  TEST_ASSERT_EQUAL_UINT32(5400, listPlayMs(r.frames[0], r.early));
+}
+void test_list_start_vectors_short_repeat_and_30() {
+  ListRequest r;
+  TEST_ASSERT_TRUE(parseListStart("#HLFH60000020", r));
+  TEST_ASSERT_EQUAL(1, r.count); TEST_ASSERT_EQUAL_HEX32(0x3451e606, r.id);
+  TEST_ASSERT_EQUAL_UINT32(400, listPlayMs(20, 60));
+  TEST_ASSERT_TRUE(parseListStart("#HLFH45101234101234", r));
+  TEST_ASSERT_EQUAL(10, r.slot[1]); TEST_ASSERT_EQUAL_HEX32(0xda495a9f, r.id);
+  char line[200] = "#HLFH60";
+  for (int s = 0; s < 30; s++) snprintf(line + strlen(line), 8, "%02d9999", s);
+  TEST_ASSERT_EQUAL(187, (int)strlen(line));
+  TEST_ASSERT_TRUE(parseListStart(line, r));
+  TEST_ASSERT_EQUAL(30, r.count); TEST_ASSERT_EQUAL_HEX32(0x08c2ab06, r.id);
+  strcat(line, "309999");                                              // 31 entries
+  TEST_ASSERT_FALSE(parseListStart(line, r));
+}
+void test_list_start_not_commands() {
+  ListRequest r;
+  const char* bad[] = {"#HLFH60", "#HLFH6021012", "#HLFH60210019", "#HLFH6021012x", "#HLFH 60210120",
+                       "#HLFH6021 0120", "#hlfh60210120", "#HLFH602101200", "#HLFH60210120x", "#HLFH6021010000"};
+  for (const char* b : bad) TEST_ASSERT_FALSE_MESSAGE(parseListStart(b, r), b);
+  Cmd c;
+  TEST_ASSERT_FALSE(parseCommand("#HLFH60210120", c));                  // never a parseCommand command
+  TEST_ASSERT_FALSE(parseCommand("#HLFH2", c));
+}
+void test_list_start_through_normalize_line() {
+  ListRequest r;
+  char a[] = "#HLFH60210120 ", b[] = "#HLFH60210120\r\n";
+  TEST_ASSERT_TRUE(parseListStart(lift::normalizeLine(a), r)); TEST_ASSERT_EQUAL_HEX32(0x453b048a, r.id);
+  TEST_ASSERT_TRUE(parseListStart(lift::normalizeLine(b), r)); TEST_ASSERT_EQUAL_HEX32(0x453b048a, r.id);
+  TEST_ASSERT_EQUAL(1, r.count); TEST_ASSERT_EQUAL(21, r.slot[0]); TEST_ASSERT_EQUAL(120, r.frames[0]);
+}
+void test_play_ms_never_negative() {
+  TEST_ASSERT_EQUAL_UINT32(10, listPlayMs(20, 99));                   // 1000 - 990
+  TEST_ASSERT_EQUAL_UINT32(499950, listPlayMs(9999, 0));
+  TEST_ASSERT_EQUAL_UINT32(0, listPlayMs(10, 99));                    // outside the grammar: 500 - 990 -> 0
+}
+void test_stop_and_info_are_whole_lines() {
+  TEST_ASSERT_TRUE(isListStop("#HLFF")); TEST_ASSERT_FALSE(isListStop("#HLFF1"));
+  TEST_ASSERT_TRUE(isListInfo("#HLFI")); TEST_ASSERT_FALSE(isListInfo("#HLFI0"));
+  TEST_ASSERT_FALSE(isListStop("#hlff"));
+}
+void test_every_action_ends_the_list_with_its_token() {
+  struct { const char* line; const char* why; } ends[] = {
+    {"#HLFT05", "#HLFT"}, {"#HLFG1", "#HLFG"}, {"#HLFN", "#HLFN"}, {"#HLFR", "#HLFR"}, {"#HLFP", "#HLFP"},
+    {"#HLFLA", "#HLFLA"}, {"#HLFLO", "#HLFLO"}, {"#HLFW0", "#HLFW0"}, {"#HLFW1", "#HLFW1"}, {"#HLFB2", "#HLFB"},
+    {"#HLFV2", "#HLFV"}, {"#HLFM", "#HLFM"}, {"#HLFU", "#HLFU"}, {"#HLFA1", "#HLFA"}, {"#HLFK05", "#HLFK"},
+    {"#HLFO08", "#HLFO"}, {"#HLFC", "#HLFC"}, {"#HLFY130", "#HLFY"}, {"#HLFE3530", "#HLFE"},
+    {"#HLFJ3508", "#HLFJ"}};
+  for (auto& e : ends) {
+    Cmd c;
+    TEST_ASSERT_TRUE_MESSAGE(parseCommand(e.line, c), e.line);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(e.why, listWhyText(listEndFor(c)), e.line);
+    TEST_ASSERT_TRUE(listEnds(c));
+  }
+}
+void test_reads_and_relay_leave_the_list() {
+  const char* on[] = {"#HLFS", "#HLFD", "#HLFQ", "#HLF1", "#HLF0"};
+  for (const char* l : on) { Cmd c; TEST_ASSERT_TRUE(parseCommand(l, c)); TEST_ASSERT_FALSE_MESSAGE(listEnds(c), l); }
+  TEST_ASSERT_FALSE(listEnds(Cmd(CmdType::LIST_START, 3)));
+}
+void test_raw_lines_end_only_when_they_may_change() {
+  TEST_ASSERT_EQUAL(ListWhy::HLFX, listEndForRaw("t 05-A.bin"));
+  TEST_ASSERT_EQUAL(ListWhy::HLFX, listEndForRaw("m 2"));
+  const char* q[] = {"get_setting", "get_playinfo", "s", "md5 05-A.bin"};
+  for (const char* l : q) TEST_ASSERT_EQUAL_MESSAGE(ListWhy::NONE, listEndForRaw(l), l);
+}
+void test_reason_and_refusal_texts() {
+  TEST_ASSERT_EQUAL_STRING("maintenance", listWhyText(ListWhy::MAINTENANCE));
+  TEST_ASSERT_EQUAL_STRING("refused", listWhyText(ListWhy::REFUSED));
+  TEST_ASSERT_EQUAL_STRING("-", listWhyText(ListWhy::NONE));
+  TEST_ASSERT_EQUAL_STRING("noslot", listRefuseText(ListRefuse::NOSLOT));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_diag_query);
@@ -235,5 +322,15 @@ int main(int, char**) {
   RUN_TEST(test_numbers_are_digits_only_to_the_end);
   RUN_TEST(test_loop_and_switcher_take_one_character);
   RUN_TEST(test_wrong_prefix_fails);
+  RUN_TEST(test_list_start_vector_8_entries);
+  RUN_TEST(test_list_start_vectors_short_repeat_and_30);
+  RUN_TEST(test_list_start_not_commands);
+  RUN_TEST(test_list_start_through_normalize_line);
+  RUN_TEST(test_play_ms_never_negative);
+  RUN_TEST(test_stop_and_info_are_whole_lines);
+  RUN_TEST(test_every_action_ends_the_list_with_its_token);
+  RUN_TEST(test_reads_and_relay_leave_the_list);
+  RUN_TEST(test_raw_lines_end_only_when_they_may_change);
+  RUN_TEST(test_reason_and_refusal_texts);
   return UNITY_END();
 }

@@ -15,7 +15,9 @@ enum class CmdType {
   TX_PROBE,         // #HLFJ<lo><hi><dBm>: bench: dip per probe frame at levels lo..hi, TX power dBm; param lo*10000+hi*1000+dBm
   HEARTBEAT,        // #HLFK<ss>: bench: mesh heartbeat period ss seconds (2-25), 0 = default
   BLUETOOTH,        // #HLFA<0|1>: the MCU's Bluetooth off (default since 0.9.9) / on; saved
-  TX_POWER          // #HLFO<dd>: mesh TX power dd dBm (2-20), 0 = default (8); saved (0.9.10)
+  TX_POWER,         // #HLFO<dd>: mesh TX power dd dBm (2-20), 0 = default (8); saved (0.9.10)
+  LIST_START        // 0.9.22: carries a clip list's start through the MCU queue; param = the mailbox generation.
+                    // parseCommand never returns it (#HLFH is read by parseListStart, ClipList.h)
 };
 
 struct Cmd {
