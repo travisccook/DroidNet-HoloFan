@@ -1,0 +1,238 @@
+#include "ListRunner.h"
+#include <string.h>
+#include "ListRecord.h"
+#include "ListReport.h"
+#include "McuProto.h"
+
+namespace fanlogic {
+
+using holofan::CmdType;
+using holofan::FanState;
+using holofan::ListRefuse;
+using holofan::ListWhy;
+
+namespace {
+
+const char kListLine[] = "s\n";                       // the MCU's card listing
+const char* const kPlayTokens[1] = {"play file"};     // "mculog:play file." after a "t"
+
+bool due(uint32_t now, uint32_t at) { return (int32_t)(now - at) >= 0; }
+
+// The list's distinct slots, in list order, into out (room for LIST_FAN_MAX).
+int distinctSlots(const ListRecord& r, uint8_t* out) {
+  int n = 0;
+  for (int i = 0; i < listEntries(r); i++) {
+    bool seen = false;
+    for (int k = 0; k < n && !seen; k++) seen = out[k] == r.slot[i];
+    if (!seen) out[n++] = r.slot[i];
+  }
+  return n;
+}
+
+}  // namespace
+
+uint32_t listRoomMs(ListWork w) {
+  switch (w) {
+    case ListWork::BEAT: return LIST_ROOM_BEAT_MS;
+    case ListWork::ACTION: return LIST_ROOM_ACTION_MS;
+    case ListWork::PLAYINFO: return LIST_ROOM_PLAYINFO_MS;
+    case ListWork::SETTINGS: return LIST_ROOM_SETTINGS_MS;
+    case ListWork::RAW: return LIST_ROOM_RAW_MS;
+    case ListWork::LONG: break;
+  }
+  return LIST_ROOM_LONG_MS;
+}
+
+ListWork listWorkForRaw(const char* line) {
+  if (!line) return ListWork::ACTION;
+  while (*line == ' ') line++;
+  const size_t n = strcspn(line, " \r\n");
+  auto is = [line, n](const char* word) { return strlen(word) == n && strncmp(line, word, n) == 0; };
+  if (is("get_setting") || is("get_playinfo")) return ListWork::RAW;
+  if (is("s") || is("md5")) return ListWork::LONG;
+  return ListWork::ACTION;
+}
+
+ListWork listWorkForCmd(const holofan::Cmd& c) {
+  switch (c.type) {
+    case CmdType::BLUETOOTH: case CmdType::CATALOG_REFRESH: case CmdType::PLAY_SLOT:
+      return ListWork::LONG;
+    default:
+      return ListWork::ACTION;
+  }
+}
+
+bool dropOwnPlayLine(const char* line, int& own) {
+  if (own <= 0 || !line || !strstr(line, "play file")) return false;
+  own--;
+  return true;
+}
+
+void ListRunner::attach(McuLink* link, FanController* fan, ListMailbox* box, NowFn now) {
+  link_ = link;
+  fan_ = fan;
+  box_ = box;
+  now_ = now;
+}
+
+uint32_t ListRunner::clock() const { return now_ ? now_() : 0; }
+
+void ListRunner::boot(bool powerOn) { (void)powerOn; }
+
+void ListRunner::take(uint32_t gen, bool busy) {
+  if (!box_ || !box_->current(gen)) return;            // an older generation: a newer list or an end came since
+  if (busy) {
+    box_->refuse(gen, ListRefuse::BUSY);
+    return;
+  }
+  uint32_t acceptedAt = 0;
+  if (!box_->take(gen, acceptedAt)) return;
+  gen_ = gen;
+  acceptedAt_ = acceptedAt;
+  dueAt_ = 0;
+  step_ = Step::TAKEN;
+}
+
+void ListRunner::tick() {
+  if (step_ == Step::IDLE || !box_ || !link_ || !fan_) return;
+  if (!box_->current(gen_)) {                          // ended meanwhile (a command, a lease, another list)
+    step_ = Step::IDLE;
+    return;
+  }
+  if (step_ == Step::TAKEN) {
+    if (due(clock(), acceptedAt_ + LIST_READY_WAIT_MS)) {   // the MCU was not READY in time
+      box_->refuse(gen_, ListRefuse::NOMCU);
+      step_ = Step::IDLE;
+      return;
+    }
+    if (fan_->status().state != FanState::READY) return;   // still waiting; the mesh said "waiting"
+    capture();
+  }
+}
+
+// The names, then started, entry 1's change and "i".
+void ListRunner::capture() {
+  ListRecord& rec = box_->record();
+  uint8_t slots[holofan::LIST_FAN_MAX];
+  const int n = distinctSlots(rec, slots);
+  memset(rec.names, 0, sizeof(rec.names));
+  SlotNames names(slots, n, rec.names, sizeof(rec.names));
+  if (link_->transactChunks(kListLine, LIST_TIMEOUT_MS, &SlotNames::feedThunk, &names) <= 0) {
+    box_->refuse(gen_, ListRefuse::TIMEOUT);
+    step_ = Step::IDLE;
+    return;
+  }
+  names.finish();
+  if (!names.full() && names.missing() > 0) {          // an "s" reply may go on after a gap
+    link_->transactChunks(kListLine, LIST_TIMEOUT_MS, &SlotNames::feedThunk, &names, LIST_QUIET_MS);
+    names.finish();
+  }
+  const int kept = names.full() ? 0 : listKept(rec);
+  if (names.full() || kept == 0) {
+    box_->refuse(gen_, names.full() ? ListRefuse::NAMES : ListRefuse::NOSLOT);
+    step_ = Step::IDLE;
+    return;
+  }
+  uint16_t lap = 1;
+  const int first = listNextKept(rec, -1, lap);        // the first kept entry
+  const uint32_t now = clock();
+  ListReport started{};
+  started.kind = ListKind::STARTED;
+  started.a = rec.early;
+  started.count = (uint8_t)kept;
+  const ListProgress p{LIST_NO_ENTRY, (uint8_t)first, 0, 1, now, ListState::STARTING};
+  if (!box_->commit(gen_, p, &started)) {
+    step_ = Step::IDLE;
+    return;
+  }
+  dueAt_ = now;
+  step_ = Step::RUNNING;
+  change(true);
+  if (box_->current(gen_)) fan_->execute(holofan::Cmd(CmdType::LOOP, 0), clock());   // "i", once per start
+}
+
+// One change: the record's next entry. For now a "play file" within
+// LIST_CONFIRM_MS confirms it and anything else misses it; the late read,
+// the resend, the PlayInfo check and the failure count come next.
+void ListRunner::change(bool firstOfStart) {
+  ListRecord& rec = box_->record();
+  if (!box_->current(gen_)) {                          // checked before every list "t"
+    step_ = Step::IDLE;
+    return;
+  }
+  const int entry = rec.next;
+  const uint16_t lap = rec.nextLap;
+  const char* name = listNameFor(rec, rec.slot[entry]);
+  char line[MCU_LINE_MAX];
+  const char* args[1] = {name};
+  if (!name || buildLine("t", args, 1, line, sizeof(line)) < 0) {   // a pool name always builds
+    box_->finish(gen_, ListWhy::FAILED);
+    step_ = Step::IDLE;
+    return;
+  }
+  const uint32_t sentAt = clock();
+  link_->drainSend(line);
+  ownPlays_++;
+  const bool confirmed = link_->expect(nullptr, kPlayTokens, 1, LIST_CONFIRM_MS) >= 0;
+  const uint32_t replyAt = clock();
+  link_->collect(nullptr, 0, ACT_SETTLE_QUIET_MS, ACT_SETTLE_MAX_MS);   // the MCU idle before anything else
+  const uint32_t late = firstOfStart || !due(sentAt, dueAt_) ? 0 : sentAt - dueAt_;
+
+  ListReport rep{};
+  rep.pos = (uint8_t)listPosOf(rec, entry);
+  rep.count = (uint8_t)listKept(rec);
+  rep.slot = rec.slot[entry];
+  rep.lap = lap;
+  rep.late = listClampMs(late);
+  uint16_t nextLap = lap;
+  const int next = listNextKept(rec, entry, nextLap);
+  if (confirmed) {
+    fan_->noteOwnClip(name);
+    dueAt_ = sentAt + holofan::listPlayMs(rec.frames[entry], rec.early);
+    rep.kind = ListKind::CLIP;
+    rep.a = 1;                                         // try=1
+    rep.b = 0;                                         // conf=reply
+    rep.ms = replyAt - sentAt;
+    const ListProgress p{(uint8_t)entry, (uint8_t)next, lap, nextLap, dueAt_, ListState::PLAYING};
+    if (!box_->commit(gen_, p, &rep)) step_ = Step::IDLE;
+    return;
+  }
+  dueAt_ = clock() + LIST_FAIL_GAP_MS;                 // the clip before keeps looping
+  rep.kind = ListKind::MISSED;
+  rep.ms = replyAt - sentAt;
+  const ListState state = rec.cur == LIST_NO_ENTRY ? ListState::STARTING : ListState::PLAYING;
+  const ListProgress p{rec.cur, (uint8_t)next, rec.lap, nextLap, dueAt_, state};
+  if (!box_->commit(gen_, p, &rep)) step_ = Step::IDLE;
+}
+
+bool ListRunner::mayStart(ListWork kind, uint32_t now) const {
+  (void)kind;
+  (void)now;
+  return true;
+}
+
+bool ListRunner::beatMay(uint32_t now, uint32_t beatDueAt) const {
+  (void)now;
+  (void)beatDueAt;
+  return true;
+}
+
+uint8_t ListRunner::pollAllow(uint32_t now) const {
+  (void)now;
+  return POLL_ALL;
+}
+
+uint32_t ListRunner::waitMs(uint32_t now) const {
+  (void)now;
+  return 50;
+}
+
+int ListRunner::takeOwnPlays() {
+  const int n = ownPlays_;
+  ownPlays_ = 0;
+  return n;
+}
+
+bool ListRunner::endForMaintenance() { return box_ && box_->cancel(ListWhy::MAINTENANCE); }
+
+}  // namespace fanlogic

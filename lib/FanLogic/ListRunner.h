@@ -1,0 +1,84 @@
+// The clip list's runner (HoloFan 0.9.22). It runs on the MCU task and
+// drives McuLink and FanController for the one list in the mailbox.
+//
+// A start: take(gen, busy) with the generation a LIST_START carried. An
+// older generation does nothing (a newer list, or an end, came since); busy
+// (a #HLFY/#HLFE/#HLFJ test, maintenance) refuses it at once. Otherwise the
+// runner takes the request into the record and, at the next tick, captures
+// the clip names: when the fan is READY, or as soon as it gets READY within
+// LIST_READY_WAIT_MS of the mesh task accepting the start (else refused
+// why=nomcu). The capture is one streamed "s" listing over the list's
+// distinct slots into the record's name pool, and one more with
+// LIST_QUIET_MS as its quiet when a slot is still missing: no answer to the
+// first read refuses it (timeout), a pool too small too (names), no slot
+// found too (noslot). Then started, entry 1's change, and once that change
+// has settled "i" (loop one), once per start, if the list is still live.
+//
+// The mailbox's generation is checked before every list "t". Every member
+// starts at zero, so a static runner lands in .bss; attach() sets the
+// pointers and the clock at run time.
+#ifndef FANLOGIC_LIST_RUNNER_H
+#define FANLOGIC_LIST_RUNNER_H
+#include <stdint.h>
+#include <type_traits>
+#include "ClipList.h"
+#include "FanController.h"
+#include "ListMailbox.h"
+#include "command.h"
+
+namespace fanlogic {
+
+// The MCU exchanges a list may let start before its next change, by the
+// room each needs (ListRunner::mayStart).
+enum class ListWork : uint8_t { BEAT, ACTION, PLAYINFO, SETTINGS, RAW, LONG };
+constexpr uint32_t LIST_CONFIRM_MS = 250, LIST_CONFIRM_LATE_MS = 30, LIST_FAIL_GAP_MS = 1000;
+constexpr int      LIST_FAIL_MAX = 3;
+constexpr uint32_t LIST_READY_WAIT_MS = 10000;
+constexpr uint32_t LIST_ROOM_BEAT_MS = 300, LIST_ROOM_ACTION_MS = 800, LIST_ROOM_PLAYINFO_MS = 1500,
+                   LIST_ROOM_SETTINGS_MS = 1600, LIST_ROOM_RAW_MS = 2400, LIST_ROOM_LONG_MS = 4500;
+constexpr uint32_t LIST_DOUBT_LAST_MS = 500, LIST_READ_AFTER_MS = 1000;
+
+uint32_t listRoomMs(ListWork w);
+// A raw MCU line ("<cmd> [args]", leading spaces skipped): get_setting and
+// get_playinfo are RAW; s and md5 LONG; anything else ACTION.
+ListWork listWorkForRaw(const char* line);
+// A command the fan queued itself: BLUETOOTH, CATALOG_REFRESH and PLAY_SLOT
+// are LONG; anything else ACTION.
+ListWork listWorkForCmd(const holofan::Cmd& c);
+// The [mcu] mirror: a "play file" line while own > 0 is one a list "t"
+// produced: own - 1, and true (drop it). Otherwise false, own unchanged.
+bool dropOwnPlayLine(const char* line, int& own);
+
+class ListRunner {                                    // every member starts at zero
+ public:
+  void attach(McuLink* link, FanController* fan, ListMailbox* box, NowFn now);
+  void boot(bool powerOn);                            // once, after FanController::begin (Task 10)
+  void take(uint32_t gen, bool busy);                 // a LIST_START from the queue
+  void tick();                                        // every MCU task pass
+  bool mayStart(ListWork kind, uint32_t now) const;   // Task 9
+  bool beatMay(uint32_t now, uint32_t beatDueAt) const;
+  uint8_t  pollAllow(uint32_t now) const;
+  uint32_t waitMs(uint32_t now) const;
+  int  takeOwnPlays();                                // list t lines sent since the last call
+  bool endForMaintenance();                           // any task: cancel(MAINTENANCE)
+
+ private:
+  enum class Step : uint8_t { IDLE, TAKEN, RUNNING }; // TAKEN: the capture waits for READY
+  uint32_t clock() const;
+  void capture();
+  void change(bool firstOfStart);
+
+  McuLink* link_;
+  FanController* fan_;
+  ListMailbox* box_;
+  NowFn now_;
+  uint32_t gen_;                                      // the list the runner works on
+  uint32_t acceptedAt_;                               // when the mesh task accepted it
+  uint32_t dueAt_;                                    // when the next change is due
+  int ownPlays_;                                      // list t lines sent, for the mirror
+  Step step_;
+};
+static_assert(std::is_trivially_default_constructible<ListRunner>::value, "a static runner lands in .bss");
+
+}  // namespace fanlogic
+#endif
