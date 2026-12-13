@@ -14,6 +14,17 @@
 // found too (noslot). Then started, entry 1's change, and once that change
 // has settled "i" (loop one), once per start, if the list is still live.
 //
+// Each change (C2§8.3): the "t" with a drain, then "play file" within
+// LIST_CONFIRM_MS, or LIST_CONFIRM_LATE_MS more (try=1); an MCU that sent no
+// byte at all since gets the same "t" once more, with no drain (try=2); one
+// that is still unseen gets the settle and one PlayInfo read (conf=playinfo
+// when it names the entry's clip). Then the settle and the report. A
+// confirmed change makes the next due its first send plus the entry's play
+// time; a missed one leaves the clip before playing and makes the next due
+// LIST_FAIL_GAP_MS after PlayInfo answered (or timed out); LIST_FAIL_MAX
+// misses in a row end the list (failed). A change already due when the
+// runner is free goes at once.
+//
 // The mailbox's generation is checked before every list "t". Every member
 // starts at zero, so a static runner lands in .bss; attach() sets the
 // pointers and the clock at run time.
@@ -66,7 +77,9 @@ class ListRunner {                                    // every member starts at 
   enum class Step : uint8_t { IDLE, TAKEN, RUNNING }; // TAKEN: the capture waits for READY
   uint32_t clock() const;
   void capture();
-  void change(bool firstOfStart);
+  // The record's next entry, its first "t" sent at `now` (late: now minus
+  // dueAt_). False when the list is no longer this runner's afterwards.
+  bool change(uint32_t now);
 
   McuLink* link_;
   FanController* fan_;
@@ -76,6 +89,7 @@ class ListRunner {                                    // every member starts at 
   uint32_t acceptedAt_;                               // when the mesh task accepted it
   uint32_t dueAt_;                                    // when the next change is due
   int ownPlays_;                                      // list t lines sent, for the mirror
+  uint8_t misses_;                                    // changes missed in a row
   Step step_;
 };
 static_assert(std::is_trivially_default_constructible<ListRunner>::value, "a static runner lands in .bss");

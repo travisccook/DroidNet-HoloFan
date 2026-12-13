@@ -197,6 +197,114 @@ void test_own_plays_counted_and_maintenance_ends_the_list() {
   TEST_ASSERT_FALSE(r.run.endForMaintenance());
 }
 
+// Task 8: every change, its confirm, the resend and the PlayInfo check, and
+// the timing from the confirmed send.
+void test_changes_follow_the_confirmed_sends_over_two_laps() {
+  // Two laps from the start: lap 3's first change is due two laps after entry 1's send, which the name capture
+  // puts after the start, so it never falls inside the window.
+  Rig r; r.start(L3); r.loopFor(2 * (4400 + 9400 + 2400));
+  auto t21 = r.mcu.times("t 21-Imperial.bin\n"), t16 = r.mcu.times("t 16-Cantina.bin\n"),
+       t10 = r.mcu.times("t 10-Logo.bin\n");
+  TEST_ASSERT_EQUAL_UINT32(t21[0] + 4400, t16[0]); TEST_ASSERT_EQUAL_UINT32(t16[0] + 9400, t10[0]);
+  TEST_ASSERT_EQUAL_UINT32(t10[0] + 2400, t21[1]); TEST_ASSERT_EQUAL_UINT32(t21[1] + 4400, t16[1]);
+  TEST_ASSERT_NOT_NULL(strstr(r.reports().back().c_str(), "lap=2"));
+}
+void test_reply_at_260_ms_counts_as_try_1() {
+  Rig r; r.mcu.tReply = {168, 260}; r.start(L3); r.loopFor(4400 + 1500);
+  TEST_ASSERT_EQUAL(1, r.mcu.count("t 16-Cantina.bin\n"));
+  TEST_ASSERT_NOT_NULL(strstr(r.reports().back().c_str(), "pos=2/3 lap=1 slot=16 try=1 conf=reply ms=260"));
+}
+void test_silent_mcu_gets_one_resend_without_a_drain() {
+  Rig r; r.mcu.tReply = {168, -1, 150}; r.start(L3); r.loopFor(4400 + 1500);
+  auto s = r.mcu.sent; std::vector<Sent> t16;
+  for (auto& x : s) if (x.line == "t 16-Cantina.bin\n") t16.push_back(x);
+  TEST_ASSERT_EQUAL(2, (int)t16.size());
+  TEST_ASSERT_TRUE(t16[0].drained); TEST_ASSERT_FALSE(t16[1].drained);
+  TEST_ASSERT_EQUAL_UINT32(t16[0].at + LIST_CONFIRM_MS + LIST_CONFIRM_LATE_MS, t16[1].at);
+  TEST_ASSERT_NOT_NULL(strstr(r.reports().back().c_str(), "try=2 conf=reply ms=150"));
+  r.loopFor(9400);
+  TEST_ASSERT_EQUAL_UINT32(t16[0].at + 9400, r.mcu.times("t 10-Logo.bin\n").at(0));   // from the first send
+}
+void test_talking_mcu_gets_no_resend_and_playinfo_decides() {
+  Rig r; r.mcu.tReply = {168, -1}; r.mcu.tNoise = {-1, 100}; r.start(L3); r.loopFor(4400 + 2000);
+  TEST_ASSERT_EQUAL(1, r.mcu.count("t 16-Cantina.bin\n"));
+  TEST_ASSERT_NOT_NULL(strstr(r.reports().back().c_str(), "try=1 conf=playinfo"));
+}
+void test_unseen_change_is_missed_and_the_next_comes_1_s_later() {
+  Rig r; r.mcu.tReply = {168, -1, -1}; r.mcu.followPlays = false; r.start(L3); r.loopFor(4400 + 5000);
+  auto rep = r.reports();
+  std::string m; for (auto& l : rep) if (l.find("missed") != std::string::npos) m = l;
+  TEST_ASSERT_EQUAL_STRING("[list] missed", m.substr(0, 13).c_str());
+  TEST_ASSERT_NOT_NULL(strstr(m.c_str(), "pos=2/3 lap=1 slot=16"));
+  TEST_ASSERT_EQUAL(ListState::PLAYING, r.box.state());   // entry 1 still plays
+  uint32_t s16 = r.mcu.first("t 16-Cantina.bin\n").at, pi = 0;
+  for (uint32_t a : r.mcu.times("get_playinfo\n")) if (a > s16) { pi = a; break; }   // the change's own read
+  TEST_ASSERT_EQUAL_UINT32(pi + FakeTimedMcu::PLAYINFO_REPLY_MS + LIST_FAIL_GAP_MS,
+                           r.mcu.times("t 10-Logo.bin\n").at(0));
+}
+void test_three_misses_in_a_row_end_failed() {
+  // PlayInfo keeps naming 21-Imperial.bin, so 16, 10 and 15 are missed in a row. L3 would not do: its lap 2
+  // comes back to 21 after two misses, PlayInfo confirms it, and the miss count starts again.
+  Rig r; r.mcu.tReply = {168, -1, -1, -1, -1, -1, -1}; r.mcu.followPlays = false;
+  r.start("#HLFH60210100160200100060150100"); r.loopFor(4400 + 3 * 6000);   // L3 plus 15 for 4400 ms
+  TEST_ASSERT_EQUAL_STRING("[list] ended id=8b74ba44 why=failed pos=1/4 lap=1", r.reports().back().c_str());
+  TEST_ASSERT_EQUAL(ListState::IDLE, r.box.state());
+}
+void test_starting_until_a_list_clip_is_confirmed() {
+  Rig r; r.mcu.tReply = {-1, -1}; r.mcu.followPlays = false;
+  r.mcu.playinfo = "PlayInfo \"15-Holo.bin\" playing 3 20\n";   // not in L3, or PlayInfo would confirm entry 1
+  r.start(L3); r.loopFor(100);                                  // entry 1 missed
+  TEST_ASSERT_EQUAL(ListState::STARTING, r.box.state());
+  uint8_t sl[30]; int n; char o[161];
+  formatListReport(r.box.answer(r.mcu.now, 9, sl, n), sl, n, o, sizeof(o));
+  TEST_ASSERT_EQUAL_STRING("[list] starting id=bbcf7e57", o);
+  r.mcu.followPlays = true; r.loopFor(2500);              // entry 2, 1 s after the miss, confirms
+  TEST_ASSERT_EQUAL(ListState::PLAYING, r.box.state());
+}
+void test_overdue_change_goes_at_once_and_reports_late() {
+  Rig r; r.start("#HLFH99210020160020");                   // play_ms 1000 - 990 = 10 for both
+  r.loopFor(3000);
+  auto t16 = r.mcu.times("t 16-Cantina.bin\n");
+  TEST_ASSERT_TRUE(t16.size() >= 1);                       // right after entry 1's settle and its i
+  for (auto& l : r.reports()) if (l.find("slot=16") != std::string::npos)
+    TEST_ASSERT_NULL(strstr(l.c_str(), " late=0"));
+}
+void test_one_entry_list_sends_at_every_boundary() {
+  Rig r; r.start("#HLFH60210120"); r.loopFor(3 * 5400 + 1500);
+  TEST_ASSERT_EQUAL(4, r.mcu.count("t 21-Imperial.bin\n"));
+  TEST_ASSERT_NOT_NULL(strstr(r.reports().back().c_str(), "pos=1/1 lap=4"));
+}
+void test_repeated_slot_uses_its_one_name() {
+  Rig r; r.start("#HLFH60210100210100"); r.loopFor(4400 + 1500);
+  TEST_ASSERT_EQUAL(2, r.mcu.count("t 21-Imperial.bin\n"));
+  TEST_ASSERT_NOT_NULL(strstr(r.reports().back().c_str(), "pos=2/2 lap=1 slot=21"));
+}
+void test_own_changes_never_unprompted() {
+  Rig r; r.start(L3); r.loopFor(2 * 16200); char t[UNPROMPTED_MAX];
+  TEST_ASSERT_FALSE(r.fan.takeUnprompted(t, sizeof(t)));
+}
+void test_record_follows_each_change() {
+  Rig r; r.start(L3); r.loopFor(4400 + 1500);
+  TEST_ASSERT_TRUE(listRecordValid(r.rec));
+  TEST_ASSERT_EQUAL(1, r.rec.cur); TEST_ASSERT_EQUAL(1, r.rec.lap); TEST_ASSERT_EQUAL(2, r.rec.next);
+  TEST_ASSERT_EQUAL(9999, listClampMs(10000)); TEST_ASSERT_EQUAL(42, listClampMs(42));
+}
+void test_own_plays_counted_for_the_mirror() {
+  Rig r; r.mcu.tReply = {168, -1, 150}; r.start(L3); r.loopFor(100);
+  TEST_ASSERT_EQUAL(1, r.run.takeOwnPlays()); TEST_ASSERT_EQUAL(0, r.run.takeOwnPlays());
+  r.loopFor(4400 + 1500);
+  TEST_ASSERT_EQUAL(2, r.run.takeOwnPlays());
+}
+// A change only PlayInfo confirmed is the fan's own too (FL§5.6), even after a clip that played longer than the
+// controller's 5 s expect window: entry 3 comes 9.4 s after entry 2's confirmed send.
+void test_playinfo_confirm_after_a_long_clip_never_unprompted() {
+  Rig r; r.mcu.tReply = {168, 168, -1}; r.mcu.tNoise = {-1, -1, 100}; r.start(L3);
+  r.loopFor(4400 + 9400 + 2000);
+  TEST_ASSERT_NOT_NULL(strstr(r.reports().back().c_str(), "pos=3/3 lap=1 slot=10 try=1 conf=playinfo"));
+  char t[UNPROMPTED_MAX] = {0};
+  TEST_ASSERT_FALSE_MESSAGE(r.fan.takeUnprompted(t, sizeof(t)), t);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_start_reports_started_then_changes_then_loop_one);
@@ -209,5 +317,19 @@ int main(int, char**) {
   RUN_TEST(test_an_older_generation_does_nothing);
   RUN_TEST(test_work_kinds_rooms_and_own_play_lines);
   RUN_TEST(test_own_plays_counted_and_maintenance_ends_the_list);
+  RUN_TEST(test_changes_follow_the_confirmed_sends_over_two_laps);
+  RUN_TEST(test_reply_at_260_ms_counts_as_try_1);
+  RUN_TEST(test_silent_mcu_gets_one_resend_without_a_drain);
+  RUN_TEST(test_talking_mcu_gets_no_resend_and_playinfo_decides);
+  RUN_TEST(test_unseen_change_is_missed_and_the_next_comes_1_s_later);
+  RUN_TEST(test_three_misses_in_a_row_end_failed);
+  RUN_TEST(test_starting_until_a_list_clip_is_confirmed);
+  RUN_TEST(test_overdue_change_goes_at_once_and_reports_late);
+  RUN_TEST(test_one_entry_list_sends_at_every_boundary);
+  RUN_TEST(test_repeated_slot_uses_its_one_name);
+  RUN_TEST(test_own_changes_never_unprompted);
+  RUN_TEST(test_record_follows_each_change);
+  RUN_TEST(test_own_plays_counted_for_the_mirror);
+  RUN_TEST(test_playinfo_confirm_after_a_long_clip_never_unprompted);
   return UNITY_END();
 }

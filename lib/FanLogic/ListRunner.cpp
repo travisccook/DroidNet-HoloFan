@@ -15,6 +15,7 @@ namespace {
 
 const char kListLine[] = "s\n";                       // the MCU's card listing
 const char* const kPlayTokens[1] = {"play file"};     // "mculog:play file." after a "t"
+constexpr uint32_t WAIT_MAX_MS = 50;                  // the MCU task's longest queue wait (waitMs)
 
 bool due(uint32_t now, uint32_t at) { return (int32_t)(now - at) >= 0; }
 
@@ -90,6 +91,7 @@ void ListRunner::take(uint32_t gen, bool busy) {
   gen_ = gen;
   acceptedAt_ = acceptedAt;
   dueAt_ = 0;
+  misses_ = 0;
   step_ = Step::TAKEN;
 }
 
@@ -107,7 +109,10 @@ void ListRunner::tick() {
     }
     if (fan_->status().state != FanState::READY) return;   // still waiting; the mesh said "waiting"
     capture();
+    return;
   }
+  const uint32_t now = clock();
+  if (due(now, dueAt_)) change(now);                   // an overdue change goes at once
 }
 
 // The names, then started, entry 1's change and "i".
@@ -145,21 +150,26 @@ void ListRunner::capture() {
     step_ = Step::IDLE;
     return;
   }
-  dueAt_ = now;
+  dueAt_ = now;                                        // late=0 for entry 1 of a start
   step_ = Step::RUNNING;
-  change(true);
-  if (box_->current(gen_)) fan_->execute(holofan::Cmd(CmdType::LOOP, 0), clock());   // "i", once per start
+  if (change(now) && box_->current(gen_))              // checked before the list's "i" too
+    fan_->execute(holofan::Cmd(CmdType::LOOP, 0), clock());   // "i", once per start
 }
 
-// One change: the record's next entry. For now a "play file" within
-// LIST_CONFIRM_MS confirms it and anything else misses it; the late read,
-// the resend, the PlayInfo check and the failure count come next.
-void ListRunner::change(bool firstOfStart) {
-  ListRecord& rec = box_->record();
+// One change (C2§8.3): the "t" with a drain; "play file" within
+// LIST_CONFIRM_MS, then LIST_CONFIRM_LATE_MS more, counts for it (try=1). No
+// reply and no byte at all since the send: the same "t" once more, with no
+// drain, and LIST_CONFIRM_MS for its reply (try=2). Still nothing: the
+// settle, then one PlayInfo read, which confirms it when it names the entry's
+// clip. Then the settle (the MCU idle before anything else) and the report.
+// Nothing drains between the two sends; the generation is checked before
+// each of them.
+bool ListRunner::change(uint32_t now) {
   if (!box_->current(gen_)) {                          // checked before every list "t"
     step_ = Step::IDLE;
-    return;
+    return false;
   }
+  ListRecord& rec = box_->record();
   const int entry = rec.next;
   const uint16_t lap = rec.nextLap;
   const char* name = listNameFor(rec, rec.slot[entry]);
@@ -168,15 +178,41 @@ void ListRunner::change(bool firstOfStart) {
   if (!name || buildLine("t", args, 1, line, sizeof(line)) < 0) {   // a pool name always builds
     box_->finish(gen_, ListWhy::FAILED);
     step_ = Step::IDLE;
-    return;
+    return false;
   }
-  const uint32_t sentAt = clock();
+  const uint32_t late = due(now, dueAt_) ? now - dueAt_ : 0;   // capture made entry 1 of a start due now
   link_->drainSend(line);
   ownPlays_++;
-  const bool confirmed = link_->expect(nullptr, kPlayTokens, 1, LIST_CONFIRM_MS) >= 0;
-  const uint32_t replyAt = clock();
+  const uint32_t rx = link_->rxCount();
+  uint32_t lastSent = now;                             // ms= runs from the last "t" sent
+  uint8_t tries = 1;
+  bool confirmed = link_->expect(nullptr, kPlayTokens, 1, LIST_CONFIRM_MS) >= 0 ||
+                   link_->expect(nullptr, kPlayTokens, 1, LIST_CONFIRM_LATE_MS) >= 0;
+  if (!confirmed && link_->rxCount() == rx) {          // a silent MCU: one resend; a talking one gets none
+    if (!box_->current(gen_)) {                        // a person's command came: nothing more goes out
+      link_->collect(nullptr, 0, ACT_SETTLE_QUIET_MS, ACT_SETTLE_MAX_MS);   // the MCU idle for it
+      step_ = Step::IDLE;
+      return false;
+    }
+    lastSent = clock();
+    link_->send(line);
+    ownPlays_++;
+    tries = 2;
+    confirmed = link_->expect(nullptr, kPlayTokens, 1, LIST_CONFIRM_MS) >= 0;
+  }
+  uint32_t answeredAt = clock();
+  bool byPlayInfo = false;
+  if (!confirmed) {
+    link_->collect(nullptr, 0, ACT_SETTLE_QUIET_MS, ACT_SETTLE_MAX_MS);
+    // The "t" is the fan's own whatever PlayInfo shows: this read must not
+    // report the list's change (or the clip still playing) as UNPROMPTED.
+    fan_->noteOwnClip(name);
+    PlayInfo p;
+    const bool parsed = fan_->readPlay(p, false, nullptr) == 1;
+    answeredAt = clock();                              // PlayInfo answered, or timed out
+    confirmed = byPlayInfo = parsed && strcmp(p.name, name) == 0;
+  }
   link_->collect(nullptr, 0, ACT_SETTLE_QUIET_MS, ACT_SETTLE_MAX_MS);   // the MCU idle before anything else
-  const uint32_t late = firstOfStart || !due(sentAt, dueAt_) ? 0 : sentAt - dueAt_;
 
   ListReport rep{};
   rep.pos = (uint8_t)listPosOf(rec, entry);
@@ -184,25 +220,33 @@ void ListRunner::change(bool firstOfStart) {
   rep.slot = rec.slot[entry];
   rep.lap = lap;
   rep.late = listClampMs(late);
+  rep.ms = listClampMs(answeredAt - lastSent);
   uint16_t nextLap = lap;
   const int next = listNextKept(rec, entry, nextLap);
   if (confirmed) {
     fan_->noteOwnClip(name);
-    dueAt_ = sentAt + holofan::listPlayMs(rec.frames[entry], rec.early);
+    misses_ = 0;
+    dueAt_ = now + holofan::listPlayMs(rec.frames[entry], rec.early);   // from the first send
     rep.kind = ListKind::CLIP;
-    rep.a = 1;                                         // try=1
-    rep.b = 0;                                         // conf=reply
-    rep.ms = replyAt - sentAt;
+    rep.a = tries;
+    rep.b = byPlayInfo ? 1 : 0;
     const ListProgress p{(uint8_t)entry, (uint8_t)next, lap, nextLap, dueAt_, ListState::PLAYING};
-    if (!box_->commit(gen_, p, &rep)) step_ = Step::IDLE;
-    return;
+    if (box_->commit(gen_, p, &rep)) return true;
+    step_ = Step::IDLE;
+    return false;
   }
-  dueAt_ = clock() + LIST_FAIL_GAP_MS;                 // the clip before keeps looping
+  dueAt_ = answeredAt + LIST_FAIL_GAP_MS;              // the clip before keeps looping
   rep.kind = ListKind::MISSED;
-  rep.ms = replyAt - sentAt;
   const ListState state = rec.cur == LIST_NO_ENTRY ? ListState::STARTING : ListState::PLAYING;
   const ListProgress p{rec.cur, (uint8_t)next, rec.lap, nextLap, dueAt_, state};
-  if (!box_->commit(gen_, p, &rep)) step_ = Step::IDLE;
+  if (!box_->commit(gen_, p, &rep)) {
+    step_ = Step::IDLE;
+    return false;
+  }
+  if (++misses_ < LIST_FAIL_MAX) return true;
+  box_->finish(gen_, ListWhy::FAILED);                 // LIST_FAIL_MAX missed in a row
+  step_ = Step::IDLE;
+  return false;
 }
 
 bool ListRunner::mayStart(ListWork kind, uint32_t now) const {
@@ -222,9 +266,12 @@ uint8_t ListRunner::pollAllow(uint32_t now) const {
   return POLL_ALL;
 }
 
+// At most WAIT_MAX_MS, and never past the due change.
 uint32_t ListRunner::waitMs(uint32_t now) const {
-  (void)now;
-  return 50;
+  if (step_ != Step::RUNNING) return WAIT_MAX_MS;
+  if (due(now, dueAt_)) return 0;
+  const uint32_t left = dueAt_ - now;
+  return left < WAIT_MAX_MS ? left : WAIT_MAX_MS;
 }
 
 int ListRunner::takeOwnPlays() {
