@@ -92,6 +92,10 @@ listing under 1 KB.
 
 Firmware 0.9.22 (clip lists) has not yet run on a fan.
 
+Firmware 0.9.23 (no 32-clip limit: #HLFG, #HLFD and idx= read the card
+listing; firmware/holofan/README.md, "0.9.23: not yet tried on a fan") has
+not yet run on a fan.
+
 ---
 
 ## You will need
@@ -331,7 +335,8 @@ about three actions a second: the fan's controller needs time between them.
 
 Playback:
 
-    #HLFG<n>        play clip n of the clip list (1-based, the order of #HLFD)
+    #HLFG<n>        play the nth clip on the card (1-based, the order of
+                    #HLFD; any n the card has, since 0.9.23)
     #HLFT<NN>       play the clip whose name starts with NN- or NN_ (0-99),
                     e.g. #HLFT03 for 03-Stars.bin
     #HLFP           pause

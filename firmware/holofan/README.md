@@ -168,6 +168,34 @@ the code is meant to do, not a result. Start with ./build.sh.
           tools/bench/ota_fan.sh                    still OTAs (its 60 s poll covers a
                                                     20 s hold plus the join)
 
+## 0.9.23: not yet tried on a fan
+
+0.9.23 (no 32-clip limit: #HLFG<n> plays the nth clip of the card listing,
+#HLFD's n= is the card's count, idx= is the place a listing read found, and
+#HLFT / #HLFG read the listing once more before noslot / badindex) has
+passed the native tests and builds with ESP-IDF. It has not run on a fan.
+The EXPECT column is what the code is meant to do, not a result. A card with
+more than 32 clips (a listing over 1 KB) shows the most.
+
+    STEP  WHAT                                      EXPECT
+    ----  ----------------------------------------  ----------------------------------------
+    G1    OTA from 0.9.22, then #HLI and #HLFQ      HoloFan 0.9.23; the boot line's "MCU
+                                                    READY: N clips" is the card's count;
+                                                    hwm=<mcu> not below 0.9.22's
+    G2    #HLFD                                     n= the card's count (GET /api/clips in
+                                                    maintenance), names from 1= in the
+                                                    card's order, one mesh line
+    G3    #HLFG<n> for the last clip on the card,   that clip plays; #HLFS err=none and
+          and for one past the 32nd                 idx=<n>
+    G4    #HLFG<count+1>, then #HLFT of a slot      nothing plays; err=badindex, then
+          the card does not have                    err=noslot, each about 1-1.5 s later
+                                                    than on 0.9.22 (two listing reads)
+    G5    #HLFT<NN> of the clip listed last;        it plays, idx= its place; after #HLFN
+          then #HLFN, #HLFS, #HLFC, #HLFS           idx=0, after #HLFC its place again
+    G6    F6 above (#HLFC, #HLFT, console "mcu s"   the command after each is still
+          on a listing over 1 KB)                   answered right; #HLFS err=none
+    G7    a clip list (L2)                          as on 0.9.22
+
 ## 0.9.22: not yet tried on a fan
 
 0.9.22 (clip lists: #HLFH, #HLFF, #HLFI and the [list] lines;
@@ -202,8 +230,8 @@ that starts lists on the fan: the show control of DroidNet Signal Booster
           list, mid-list                            Booster shows the list again within
                                                     about 10 s (it asks #HLFI)
     L6    lower the lift, and STOP, mid-list        no [list] line (both chips lose power)
-          a list with a clip past the 32nd file     it plays (a list does not use the
-          on the card                               32-name catalog)
+          a list with a clip past the 32nd file     it plays (a list reads the full card
+          on the card                               listing)
     L7    a 30-entry test list through a WCB        started n=30 (whether a WCB passes a
           (;w16, plus 187 characters)               192-character line is untried)
     L8    every "[fan] restarted" during the        resumed or ended why=reset follows

@@ -65,12 +65,23 @@ more than three arguments is refused. During #HLFE / #HLFJ the console's
 
 Playback (silent):
 
-    #HLFG<n>        play catalog item n (1-based, order of #HLFD)
+    #HLFG<n>        play the nth clip on the card (1-based, the order of
+                    #HLFD and of the MCU's listing; n 1-999). The fan reads
+                    the MCU's full card listing each time, so any n the card
+                    has works (HoloFan 0.9.23; up to 0.9.22 only the first
+                    32). n past the card's clips: nothing plays, #HLFS
+                    err=badindex
     #HLFT<NN>       play by slot (HoloFan 0.9.3): the first clip on the card
                     whose name starts with NN- or NN_ (NN 0-99, one or two
                     digits, e.g. #HLFT03 or #HLFT3). The fan reads the MCU's
-                    full card listing each time (not the 32-entry catalog).
+                    full card listing each time.
                     No such clip: nothing plays, #HLFS err=noslot
+                    #HLFT and #HLFG read the listing once more, with 1 s
+                    instead of 350 ms of quiet as its end, when the first
+                    read lacks the clip (an "s" reply may go on after a
+                    pause), so noslot and badindex come about 1-1.5 s later
+                    than a clip that plays (HoloFan 0.9.23, host-tested; not
+                    yet tried on a fan)
     #HLFP           pause
     #HLFN / #HLFR   next / previous
     #HLFB<1-3>      brightness
@@ -107,7 +118,14 @@ Queries (reply, from the fan's cached state; never waits on the MCU):
     #HLFS -> #HL:FAN st=<READY|NOMCU> idx=.. name=.. play=.. prog=.. total=.. br=.. vol=.. loop=.. sw=.. err=.. list=..
              st     READY, or NOMCU when the LED/SD MCU does not answer (playback
                     commands are then dropped; the fan keeps retrying every 10 s)
-             idx    catalog index of the clip playing (0 = not in the catalog)
+             idx    the clip's place in the card listing (1-based), as the
+                    last listing read that found it gave it: the clip list
+                    refresh (READY, #HLFC, the end of an upload), #HLFG,
+                    #HLFT. 0 when no such read has found the clip playing
+                    since it started (loop all moving on, #HLFN / #HLFR, a
+                    clip list's change; #HLFC finds it) or it is not on the
+                    card. HoloFan 0.9.23: no clip names are kept on the fan;
+                    up to 0.9.22 idx followed every clip among the first 32
              name   clip name (first 24 chars), - if none
              play   ing (playing), idle, or ? (unknown)
              prog / total   playback progress as the MCU reports it
@@ -121,8 +139,10 @@ Queries (reply, from the fan's cached state; never waits on the MCU):
                     the list's entries; - otherwise, also while a list
                     waits or starts (HoloFan 0.9.22, not yet tried on a fan)
     #HLFD -> #HL:FANDCIM n=<count> 1=<name> 2=<name> ...
-             n is the full count; names that do not fit one mesh command
-             (187 chars) are left off the end. Up to 32 clips are kept.
+             n is the number of clips on the card at the last clip list
+             refresh (READY, #HLFC, the end of an upload); the names that
+             do not fit one mesh command (187 chars) are left off the end.
+             HoloFan 0.9.23: n has no cap (up to 0.9.22 it stopped at 32)
 
 Diagnostics (bench):
 

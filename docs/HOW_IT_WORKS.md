@@ -95,7 +95,11 @@ MCU has been quiet for 300 ms (at most 3 s) after every action, which is why
 the mesh commands are queued and paced. Since 0.9.19 it also waits (at most
 3 s more) after a clip listing that filled its buffer or was still being
 printed at the timeout, and before it deletes the partial file of a failed
-upload (host-tested; not yet tried on a fan).
+upload (host-tested; not yet tried on a fan). Since 0.9.23 no listing is
+buffered: the fan reads it in 128-byte pieces as it arrives and keeps only
+counts (the clip count, a clip's place) and #HLFD's one line, so the card
+may hold as many clips as fit; the clip list refresh still waits that 1 s of
+quiet after a listing over 1 KB.
 
 At every power-up the MCU starts at volume 3, Bluetooth on, loop all, and a
 clip upload resets it to the same state; after an upload the firmware puts
@@ -308,7 +312,8 @@ does not fit waits until after the change, in its order.
     raw get_setting or get_playinfo                2.4 s    2 s when the MCU does not
                                                             answer
     raw s or md5; a catalog refresh, slot play     4.5 s    a long reply and up to 3 s
-    or Bluetooth switch the fan queued itself;              of settle
+    (#HLFT), index play (#HLFG, 0.9.23) or                  of settle
+    Bluetooth switch the fan queued itself;
     the first settings read after a clip lease
     (it also puts the volume, loop mode and
     brightness back)
@@ -359,3 +364,12 @@ whose stack is 4,608 bytes (at most 3.0 KB used on the bench in 0.9.18,
 before lists); a change's reads put 1 KB reply buffers on it, as the
 PlayInfo poll always has. `#HLFQ` reports both tasks' stack high-water marks
 (hwm=) so they can be checked on a fan; not yet measured.
+
+The 0.9.23 build has 5,712 bytes less static RAM than 0.9.22 (.bss 41,376
+bytes instead of 47,088; the heap grows by as much): the fan no longer keeps
+three copies of a 32-name catalog, only the clip count, one clip's place and
+#HLFD's 188-byte line. .dram0.data, IRAM and the .noinit records did not
+move. Its image is 846,512 bytes. The catalog refresh no longer puts a 1 KB
+reply buffer on the MCU task's stack (its frame is 368 bytes instead of
+1,136, by the compiler's stack-usage report); the PlayInfo poll and the
+settings read, each with a 1 KB buffer, are still the largest.
