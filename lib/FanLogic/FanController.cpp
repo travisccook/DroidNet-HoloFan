@@ -200,6 +200,23 @@ int FanController::listing(void (*feed)(void* ctx, const char* b, size_t n), voi
   return link_.transactChunks(line, LIST_TIMEOUT_MS, feed, ctx, quietMs);
 }
 
+// An "s" reply may go on after a pause longer than the first read's quiet
+// window (350 ms); the first read then ends with the rest of that listing
+// still to come. Sent at once, the second "s" would reach an MCU about to
+// print it (McuUart's drain() finds nothing during the pause): the rest
+// would come first, and a finder restarted for the second read would count
+// it from the listing's first place (review 2026-12: #HLFG71 played the
+// 41st clip), or the busy MCU would drop the "s". So the MCU first gets
+// settleIfCut's wait (quiet for LIST_QUIET_MS, at most LIST_MAX_MS). If it
+// is still printing when that runs out, no "s" goes to it. Then the second
+// read, which ends at a list start's quiet window (as ListRunner::capture's).
+int FanController::listingAgain(void (*feed)(void* ctx, const char* b, size_t n), void* ctx) {
+  const uint32_t t0 = timeNow();
+  settle(LIST_QUIET_MS, LIST_MAX_MS);
+  if (timeNow() - t0 >= LIST_MAX_MS) return -1;
+  return listing(feed, ctx, LIST_QUIET_MS);
+}
+
 void FanController::learnPosition(const char* name, int pos) {
   strncpy(posName_, name ? name : "", sizeof(posName_) - 1);
   posName_[sizeof(posName_) - 1] = '\0';
@@ -583,7 +600,7 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       f.finish();
       if (!f.found()) {                            // an "s" reply may go on after a gap: once more, as PLAY_SLOT
         f.restart();
-        listing(&IndexFinder::feedThunk, &f, LIST_QUIET_MS);
+        listingAgain(&IndexFinder::feedThunk, &f);
         f.finish();
       }
       if (!f.found()) { setErr("badindex"); return; }
@@ -597,11 +614,12 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       if (listing(&SlotFinder::feedThunk, &f) <= 0) { setErr("timeout"); return; }
       f.finish();
       // 0.9.23: an "s" reply may go on after a gap longer than the first read's
-      // quiet window: read it once more with a list start's (LIST_QUIET_MS),
-      // from its first line, before giving up (ListRunner::capture does the same).
+      // quiet window: once the first listing has ended, read it once more with
+      // a list start's (LIST_QUIET_MS), from its first line, before giving up
+      // (listingAgain; ListRunner::capture reads twice too).
       if (!f.found()) {
         f.restart();
-        listing(&SlotFinder::feedThunk, &f, LIST_QUIET_MS);
+        listingAgain(&SlotFinder::feedThunk, &f);
         f.finish();
       }
       if (!f.found()) { setErr("noslot"); return; }

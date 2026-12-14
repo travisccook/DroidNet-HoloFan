@@ -52,7 +52,8 @@ class FakeMcu : public McuLink {
   uint32_t rxCount() const override { return rx; }
   int transact(const char* line, const char* needle, uint32_t, char* reply, size_t size) override {
     lines.push_back(line);
-    std::string r;
+    std::string r = listRest;                        // a cut listing's rest comes first (streamChunks)
+    listRest.clear();
     if (alive) {
       if (strcmp(line, "get_setting\n") == 0) {
         if (silentSettings > 0) silentSettings--;
@@ -68,20 +69,40 @@ class FakeMcu : public McuLink {
   // 0.9.23: with streamChunks the "s" listing comes in 128-byte pieces, as
   // McuUart reads it, however long it is; listGapAt > 0 cuts it there for a
   // read whose quiet window is listGapMs or shorter (the MCU paused
-  // mid-listing). Without streamChunks: McuLink's default (1 KB collected,
-  // the rest settled), as before.
+  // mid-listing). The rest is still to come, as on the UART: the MCU prints
+  // it after its pause whatever was sent meanwhile, and McuUart's drain()
+  // finds nothing while the MCU is paused. So the next read (transactChunks,
+  // transact or collect) gets it first; with dropBusyS the MCU, still
+  // printing it, drops the next "s". Without streamChunks: McuLink's default
+  // (1 KB collected, the rest settled), as before.
   bool streamChunks = false;
   size_t listGapAt = 0;
   uint32_t listGapMs = 0;
+  std::string listRest;               // what the MCU still has to print of the last listing
+  bool dropBusyS = false;
+  // With a clock (the tests' g_clock): each listing read takes listReadMs of
+  // it, and with stillPrinting each read-only settle runs to its cap (an MCU
+  // still printing when the wait ends).
+  uint32_t* clock = nullptr;
+  uint32_t listReadMs = 0;
+  bool stillPrinting = false;
   std::vector<uint32_t> chunkQuiet;   // quietMs of each transactChunks, in order
   int transactChunks(const char* line, uint32_t timeoutMs, void (*feed)(void* ctx, const char* b, size_t n), void* ctx,
                      uint32_t quietMs = CHUNK_QUIET_MS) override {
     chunkQuiet.push_back(quietMs);
     if (!streamChunks) return McuLink::transactChunks(line, timeoutMs, feed, ctx, quietMs);
     lines.push_back(line);
-    std::string r;
-    if (alive && strcmp(line, "s\n") == 0) r = list;
-    if (listGapAt > 0 && listGapAt < r.size() && quietMs <= listGapMs) r.resize(listGapAt);
+    std::string r = listRest;                        // the last listing's rest comes first
+    const bool busy = !listRest.empty();
+    listRest.clear();
+    std::string fresh;
+    if (alive && strcmp(line, "s\n") == 0 && !(busy && dropBusyS)) fresh = list;
+    if (listGapAt > 0 && listGapAt < fresh.size() && quietMs <= listGapMs) {
+      listRest = fresh.substr(listGapAt);
+      fresh.resize(listGapAt);
+    }
+    r += fresh;
+    if (clock) *clock += listReadMs;
     for (size_t i = 0; i < r.size(); i += 128) feed(ctx, r.data() + i, std::min<size_t>(128, r.size() - i));
     return (int)r.size();
   }
@@ -91,8 +112,10 @@ class FakeMcu : public McuLink {
   }
   std::vector<size_t> settles;   // lines.size() at each read-only settle (collect with no buffer)
   std::vector<uint32_t> settleQuiet;   // and its quietMs
-  int collect(char* buf, size_t, uint32_t quietMs, uint32_t) override {
+  int collect(char* buf, size_t, uint32_t quietMs, uint32_t maxMs) override {
     if (!buf) { settles.push_back(lines.size()); settleQuiet.push_back(quietMs); }
+    listRest.clear();                                // read by this wait
+    if (clock && stillPrinting && !buf) *clock += maxMs;
     return 0;
   }
   // quietMs of the settle right after line `i`, 0 if there was none.
@@ -119,6 +142,8 @@ class FakeMcu : public McuLink {
 
 static FakeMcu* mcu;
 static FanController* fan;
+static uint32_t g_clock = 0;                         // FanController::setClock(testNow)
+static uint32_t testNow() { return g_clock; }
 
 void setUp() {
   mcu = new FakeMcu();
@@ -1110,6 +1135,7 @@ void test_play_slot_missing_is_noslot() {
   TEST_ASSERT_EQUAL_STRING("s\n", mcu->last().c_str());   // listed twice, nothing played
   TEST_ASSERT_EQUAL(n + 2, mcu->lines.size());
   TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[n].c_str());
+  TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->settleQuietAfter(n));   // the first listing ends first
   TEST_ASSERT_EQUAL(q + 2, mcu->chunkQuiet.size());
   TEST_ASSERT_EQUAL_UINT32(CHUNK_QUIET_MS, mcu->chunkQuiet[q]);
   TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->chunkQuiet[q + 1]);
@@ -1133,49 +1159,88 @@ void test_play_slot_reads_again_only_after_a_listing_without_it() {
 // A listing over 1 KB, streamed through transactChunks, in which the MCU
 // pauses 600 ms after the 50th name: longer than a reply's quiet window
 // (350 ms), shorter than a list start's (1 s). The first read ends at the
-// pause; the second reads it all, and the clip after the pause plays.
+// pause, with the rest of that listing still to come (FakeMcu::listRest):
+// sent at once, the second "s" would get that rest first, and a finder that
+// counts places would count it from 1 (review 2026-12: #HLFG71 played the
+// 41st clip). So the first listing is let finish (a settle of
+// LIST_QUIET_MS) before the second "s", and the second read starts at the
+// listing's first name. The pause is set after the boot's refresh.
 static void pausedListing() {
   mcu->streamChunks = true;
   mcu->list = longListing(80);                       // 80 x 20 = 1600 bytes
+  fan->begin(0);
   mcu->listGapAt = 50 * 20;
   mcu->listGapMs = 600;
 }
 
 void test_play_slot_after_a_pause_in_a_long_listing() {
   pausedListing();
-  fan->begin(0);
-  TEST_ASSERT_EQUAL(50, fan->clipCount());           // the refresh reads once, as before
-  size_t q = mcu->chunkQuiet.size();
+  size_t n = mcu->lines.size(), q = mcu->chunkQuiet.size();
   run(CmdType::PLAY_SLOT, 70);
   TEST_ASSERT_EQUAL(q + 2, mcu->chunkQuiet.size());
   TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->chunkQuiet[q + 1]);
-  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", mcu->last().c_str());
-  TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[mcu->lines.size() - 2].c_str());
+  TEST_ASSERT_EQUAL(n + 3, mcu->lines.size());      // s, (the first listing ends) s, t
+  TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[n].c_str());
+  TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->settleQuietAfter(n));
+  TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[n + 1].c_str());
+  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", mcu->lines[n + 2].c_str());
   TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
   mcu->playinfo = "PlayInfo \"70-LongClipName.bin\" playing 1 24\n";
   fan->poll(POLL_MS);
-  TEST_ASSERT_EQUAL(71, fan->status().fileIndex);   // its place from the second read
+  TEST_ASSERT_EQUAL(71, fan->status().fileIndex);   // its place in the whole listing, not in its rest
   q = mcu->chunkQuiet.size();
   run(CmdType::PLAY_SLOT, 40, POLL_MS);              // before the pause: one read
   TEST_ASSERT_EQUAL(q + 1, mcu->chunkQuiet.size());
   TEST_ASSERT_EQUAL_STRING("t 40-LongClipName.bin\n", mcu->last().c_str());
 }
 
-// #HLFG reads the listing the same way.
+// #HLFG reads the listing the same way, and plays the 71st name.
 void test_play_index_after_a_pause_in_a_long_listing() {
   pausedListing();
-  fan->begin(0);
-  size_t q = mcu->chunkQuiet.size();
+  size_t n = mcu->lines.size(), q = mcu->chunkQuiet.size();
   run(CmdType::PLAY_INDEX, 71);
   TEST_ASSERT_EQUAL(q + 2, mcu->chunkQuiet.size());
   TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->chunkQuiet[q + 1]);
+  TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->settleQuietAfter(n));
   TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", mcu->last().c_str());
   TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+  mcu->playinfo = "PlayInfo \"70-LongClipName.bin\" playing 1 24\n";
+  fan->poll(POLL_MS);
+  TEST_ASSERT_EQUAL(71, fan->status().fileIndex);
   q = mcu->chunkQuiet.size();
-  run(CmdType::PLAY_INDEX, 81);                      // past the card: both reads, then badindex
+  run(CmdType::PLAY_INDEX, 81, POLL_MS);             // past the card: both reads, then badindex
   TEST_ASSERT_EQUAL(q + 2, mcu->chunkQuiet.size());
   TEST_ASSERT_EQUAL_STRING("badindex", fan->status().err);
   TEST_ASSERT_EQUAL_STRING("s\n", mcu->last().c_str());
+}
+
+// An MCU that drops an "s" while it still prints the listing before: the
+// wait comes first, so the second "s" finds it idle and is answered.
+void test_play_index_after_a_pause_when_a_busy_mcu_drops_s() {
+  pausedListing();
+  mcu->dropBusyS = true;
+  run(CmdType::PLAY_INDEX, 71);
+  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", mcu->last().c_str());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+}
+
+// Still printing when that wait runs out (LIST_MAX_MS): no second "s" goes
+// to the busy MCU, and nothing plays.
+void test_no_second_listing_while_the_mcu_still_prints() {
+  pausedListing();
+  g_clock = 5000;
+  fan->setClock(testNow);
+  mcu->clock = &g_clock;
+  mcu->stillPrinting = true;
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 71, g_clock);
+  TEST_ASSERT_EQUAL(n + 1, mcu->lines.size());      // the one "s"
+  TEST_ASSERT_TRUE(mcu->settledAfter(n));
+  TEST_ASSERT_EQUAL_STRING("badindex", fan->status().err);
+  n = mcu->lines.size();
+  run(CmdType::PLAY_SLOT, 70, g_clock);
+  TEST_ASSERT_EQUAL(n + 1, mcu->lines.size());
+  TEST_ASSERT_EQUAL_STRING("noslot", fan->status().err);
 }
 
 void test_play_slot_reaches_past_the_catalog() {
@@ -1449,9 +1514,6 @@ void test_tries_counted() {
 }
 
 // 0.9.22 (clip lists): the seams the list runner drives the controller through.
-static uint32_t g_clock = 0;
-static uint32_t testNow() { return g_clock; }
-
 void test_poll_settings_only_keeps_playinfo_due() {
   FakeMcu m; FanController f(m); f.begin(0); m.lines.clear();
   f.poll(SETTINGS_POLL_MS + 1, POLL_SETTINGS);
@@ -1600,6 +1662,8 @@ int main(int, char**) {
   RUN_TEST(test_play_slot_reads_again_only_after_a_listing_without_it);
   RUN_TEST(test_play_slot_after_a_pause_in_a_long_listing);
   RUN_TEST(test_play_index_after_a_pause_in_a_long_listing);
+  RUN_TEST(test_play_index_after_a_pause_when_a_busy_mcu_drops_s);
+  RUN_TEST(test_no_second_listing_while_the_mcu_still_prints);
   RUN_TEST(test_play_slot_needs_the_mcu);
   RUN_TEST(test_catalog_longer_than_the_reply_buffer_is_drained_first);
   RUN_TEST(test_catalog_that_fits_is_not_settled);

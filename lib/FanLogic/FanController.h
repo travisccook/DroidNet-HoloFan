@@ -270,6 +270,11 @@ class FanController {
   // One streamed "s" listing into feed (McuLink::transactChunks); the bytes
   // read, or -1 if the line could not be built.
   int listing(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, uint32_t quietMs = CHUNK_QUIET_MS);
+  // 0.9.23: #HLFT's and #HLFG's second read, after a first that lacked the
+  // clip: the first listing is let finish, then one more with LIST_QUIET_MS.
+  // The bytes read; -1 when no "s" went out (the MCU still printing when
+  // the wait ran out, or the line could not be built).
+  int listingAgain(void (*feed)(void* ctx, const char* b, size_t n), void* ctx);
   // 0.9.23: a listing read found `name` at 1-based position `pos` (0: not
   // listed). idx= shows it while that clip plays (updateIndex).
   void learnPosition(const char* name, int pos);
