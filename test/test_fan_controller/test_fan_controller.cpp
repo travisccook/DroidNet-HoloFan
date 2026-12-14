@@ -1754,6 +1754,20 @@ void test_play_slot_reads_again_when_it_found_the_read_first_clip() {
   TEST_ASSERT_EQUAL(51, idxWhilePlaying("50-LongClipName.bin", 2 * POLL_MS));
 }
 
+// Nor when the clip found is the read's last line and no line end closed it
+// (a pause between the name and its newline here): it may be the head of a
+// longer line. Read again, as before; the second read gives its place.
+void test_play_slot_reads_again_when_it_found_a_last_line_a_pause_cut() {
+  leftoverFromAnotherReader();                       // the read begins at the 51st clip ...
+  mcu->secondGapAt = 20 * 20 + 19;                   // ... and ends after "70-LongClipName.bin"
+  mcu->secondGapMs = 600;
+  size_t n = mcu->lines.size(), q = mcu->chunkQuiet.size();
+  run(CmdType::PLAY_SLOT, 70, POLL_MS);
+  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", playsSince(n).c_str());
+  TEST_ASSERT_EQUAL(q + 2, mcu->chunkQuiet.size());   // read twice
+  TEST_ASSERT_EQUAL(71, idxWhilePlaying("70-LongClipName.bin", 2 * POLL_MS));
+}
+
 // Another reader (a clip list's capture, a raw #HLFX s) left the rest of a
 // listing still to come after the fan's last PlayInfo poll. Nothing owed is
 // known, so no wait comes first: only the read's first clip name shows that
@@ -2720,6 +2734,7 @@ int main(int, char**) {
   RUN_TEST(test_an_answer_during_a_pause_with_no_first_clip_known_plays_no_wrong_clip);
   RUN_TEST(test_play_slot_plays_what_a_read_past_the_first_clip_found_at_once);
   RUN_TEST(test_play_slot_reads_again_when_it_found_the_read_first_clip);
+  RUN_TEST(test_play_slot_reads_again_when_it_found_a_last_line_a_pause_cut);
   RUN_TEST(test_play_index_reads_again_when_a_read_begins_past_the_first_clip);
   RUN_TEST(test_play_index_when_both_reads_begin_past_the_first_clip);
   RUN_TEST(test_play_slot_when_both_reads_begin_past_the_first_clip);
