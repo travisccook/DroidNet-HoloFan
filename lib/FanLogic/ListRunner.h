@@ -18,13 +18,14 @@
 // LIST_CONFIRM_MS, or LIST_CONFIRM_LATE_MS more (try=1); an MCU that sent no
 // byte at all since gets the same "t" once more, with no drain (try=2); one
 // that is still unseen gets the settle and one PlayInfo read (conf=playinfo
-// when it names the entry's clip). Then the report (at most 3.83 s after the
-// first "t", C2§5.4) and the settle. A
-// confirmed change makes the next due its first send plus the entry's play
-// time; a missed one leaves the clip before playing and makes the next due
-// LIST_FAIL_GAP_MS after PlayInfo answered (or timed out); LIST_FAIL_MAX
-// misses in a row end the list (failed). A change already due when the
-// runner is free goes at once.
+// when it names the entry's clip). Then the report (about 3.9 s after the
+// first "t" at most: the sum of its wait budgets, 3.83 s, plus small
+// overruns, C2§5.4) and the settle, which can delay the next change
+// (late=). A confirmed change makes the next due its first send plus the
+// entry's play time; a missed one leaves the clip before playing and makes
+// the next due LIST_FAIL_GAP_MS after PlayInfo answered (or timed out);
+// LIST_FAIL_MAX misses in a row end the list (failed). A change already due
+// when the runner is free goes at once.
 //
 // The hush (FL§5.8): before a change, an MCU exchange starts only when its
 // room fits before the change is due (mayStart); the heartbeat also right

@@ -351,8 +351,9 @@ void test_playinfo_confirm_after_a_long_clip_never_unprompted() {
 // C2§5.4: a change no reply confirmed is reported once PlayInfo has answered, before the settle that closes the
 // change. Its worst case: no reply and no byte (LIST_CONFIRM_MS + LIST_CONFIRM_LATE_MS), the second t
 // (LIST_CONFIRM_MS), an MCU that talks from then on (ACT_SETTLE_MAX_MS) and no PlayInfo answer
-// (PLAYINFO_TIMEOUT_MS): 3.83 s after the first t however long the MCU goes on talking, inside the ~5 s the
-// Booster's LIST_REPORT_GRACE_S rests on. Nothing goes to the MCU until the closing settle has ended.
+// (PLAYINFO_TIMEOUT_MS): the sum of the wait budgets, 3.83 s after the first t on the rig's exact clock (about
+// 3.9 s on a fan, with small overruns) however long the MCU goes on talking, inside the ~5 s the Booster's
+// LIST_REPORT_GRACE_S rests on. Nothing goes to the MCU until the closing settle has ended.
 void test_unconfirmed_change_reported_before_its_closing_settle() {
   Rig r; r.mcu.tReply = {168, -1, -1}; r.mcu.followPlays = false;
   r.mcu.onSend = [&](const std::string& l) {

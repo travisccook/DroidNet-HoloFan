@@ -357,9 +357,11 @@ missed, and the next entry follows 1 s later. Three misses in a row end the
 list (why=failed). A missed entry is tried again on the next lap. The clip
 or missed line goes out as soon as the change is decided, before the MCU's
 settle that ends every change: with a reply, when it comes; without one,
-at most 3.83 s after the first `t` (280 ms, the second `t`'s 250 ms, a
-settle of up to 3 s and a PlayInfo read of up to 300 ms), however long the
-MCU talks after that.
+about 3.9 s after the first `t` at most (the sum of its wait budgets,
+3.83 s: 280 ms, the second `t`'s 250 ms, a settle of up to 3 s and a
+PlayInfo read of up to 300 ms; plus small overruns), however long the MCU
+talks after that. The settle that ends the change, up to 3 s, can make the
+next change late instead (late=).
 
 Timing: entry k+1's `t` goes play_ms(k) after the first `t` of entry k's
 confirmed change.

@@ -274,7 +274,11 @@ PlayInfo read decides: the entry's clip (by its full name) means the change
 happened; anything else means it was missed, and the next entry goes 1 s
 later. Three misses in a row end the list. The clip or missed line is
 queued for the starter once the change is decided, before the settle that
-ends the change, so it is never more than 3.83 s behind the first `t`.
+ends the change, so it is at most about 3.9 s behind the first `t` (the sum
+of its wait budgets, 3.83 s, plus small overruns: each UART wait can run
+about 10 ms over, and the mesh task needs a 5 ms pass to send it). That
+closing settle, up to 3 s, can delay the next change instead; late= shows
+it.
 
 Loop one is the safety net. When a change is late or lost, loop one makes
 the MCU restart the old clip, still lit, with a gap of about 93 ms in the
@@ -288,9 +292,9 @@ The hush. The fan's other work with the MCU can hold the link for 0.1 to
 3 s, and the MCU drops a line sent while it is busy. So before each change
 an exchange starts only if it will be over before the change is due: now
 plus its room no later than the due time. Each exchange is checked as it is
-about to start, so a poll's PlayInfo read is checked again after the
-settings read before it has taken its time. Whatever does not fit waits
-until after the change, in its order.
+about to start: once a poll's settings read has finished, its PlayInfo
+read is checked against the hush again, at that moment's clock. Whatever
+does not fit waits until after the change, in its order.
 
     EXCHANGE                                       ROOM     WHY
     ---------------------------------------------  -------  -----------------------------

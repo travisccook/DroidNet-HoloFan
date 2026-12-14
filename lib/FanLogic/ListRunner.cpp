@@ -321,10 +321,13 @@ void ListRunner::capture() {
 // settle, then one PlayInfo read, which confirms it when it names the entry's
 // clip. Then the report, and then the settle (the MCU idle before anything
 // else): the clip or missed line is in the ring once the change is decided,
-// at most LIST_CONFIRM_MS + LIST_CONFIRM_LATE_MS + LIST_CONFIRM_MS +
-// ACT_SETTLE_MAX_MS + PLAYINFO_TIMEOUT_MS (3.83 s) after the first send
-// (C2§5.4), however long the MCU talks after it. Nothing drains between the
-// two sends; the generation is checked before each of them.
+// about 3.9 s after the first send at most (C2§5.4): the sum of its wait
+// budgets, LIST_CONFIRM_MS + LIST_CONFIRM_LATE_MS + LIST_CONFIRM_MS +
+// ACT_SETTLE_MAX_MS + PLAYINFO_TIMEOUT_MS (3.83 s), plus small overruns (each
+// UART wait can run about 10 ms over, and the mesh task sends it on its next
+// 5 ms pass), however long the MCU talks after it. The closing settle, up to
+// ACT_SETTLE_MAX_MS, can delay the next change (late=). Nothing drains
+// between the two sends; the generation is checked before each of them.
 bool ListRunner::change(uint32_t now) {
   if (!box_->current(gen_)) {                          // checked before every list "t"
     step_ = Step::IDLE;
