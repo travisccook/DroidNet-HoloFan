@@ -465,7 +465,7 @@ up):
 End reasons, why= in ended and last= in none:
 
     #HLFT #HLFG #HLFN #HLFR #HLFP #HLFLA #HLFLO #HLFW0 #HLFW1 #HLFB #HLFV
-    #HLFA #HLFK #HLFO #HLFC #HLFY #HLFE #HLFJ
+    #HLFM #HLFU #HLFA #HLFK #HLFO #HLFC #HLFY #HLFE #HLFJ
                  that command ended it (each action has its own token)
     #HLFX        a raw #HLFX line, or a console mcu line, that may change
                  something
@@ -500,8 +500,8 @@ ended the list, even one that arrives during a change.
     ------------------------------------------  -------------------------------
     any #HLF action: #HLFT #HLFG #HLFN #HLFR    ends (why=<the command>), then
     #HLFP #HLFLA #HLFLO #HLFW0 #HLFW1 #HLFB     the command runs
-    #HLFV #HLFA #HLFK #HLFO #HLFC #HLFY #HLFE
-    #HLFJ
+    #HLFV #HLFM #HLFU #HLFA #HLFK #HLFO #HLFC
+    #HLFY #HLFE #HLFJ
     #HLFX<line> that may change something       ends (why=#HLFX), then the
     (anything but get_setting, get_playinfo,    line goes to the MCU
     s and md5), and the console's mcu <line>
