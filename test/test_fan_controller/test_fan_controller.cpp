@@ -1389,6 +1389,31 @@ void test_no_listing_while_the_mcu_still_prints_an_owed_one() {
   TEST_ASSERT_EQUAL_STRING("t 03-Name.bin\n", playsSince(n).c_str());
 }
 
+// Review 2026-12 (fourth): the refresh's drain after a listing over 1 KB
+// (settleIfCut) took that listing as done even when it ran to its 3 s cap,
+// the MCU still printing; the #HLFG right after #HLFC then sent its "s" at
+// once to the busy MCU. Timed as the wait before a listing read is: the
+// listing stays owed, and that #HLFG sends no "s" (err=timeout).
+void test_no_listing_right_after_a_refresh_whose_drain_ran_out() {
+  mcu->streamChunks = true;
+  mcu->list = longListing(80);                       // 1600 bytes: the refresh drains after its read
+  fan->begin(0);
+  g_clock = 5000;
+  fan->setClock(testNow);
+  mcu->clock = &g_clock;
+  mcu->stillPrinting = true;
+  run(CmdType::CATALOG_REFRESH, 0, g_clock);
+  const int s = mcu->count("s\n");
+  run(CmdType::PLAY_INDEX, 2, g_clock);
+  TEST_ASSERT_EQUAL(s, mcu->count("s\n"));          // no "s" to the MCU still printing
+  TEST_ASSERT_EQUAL_STRING("timeout", fan->status().err);
+  mcu->stillPrinting = false;                        // it is done: the next one plays
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 2, g_clock);
+  TEST_ASSERT_EQUAL_STRING("t 01-LongClipName.bin\n", playsSince(n).c_str());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+}
+
 // Review 2026-12: a clip change #HLFG or #HLFT asked for may show up until
 // EXPECT_CLIP_MS after its "t", not after the command came: the listing
 // reads before the "t" can take seconds on a long card, and in loop one the
@@ -2289,6 +2314,7 @@ int main(int, char**) {
   RUN_TEST(test_play_index_after_a_pause_when_a_busy_mcu_drops_s);
   RUN_TEST(test_no_second_listing_while_the_mcu_still_prints);
   RUN_TEST(test_no_listing_while_the_mcu_still_prints_an_owed_one);
+  RUN_TEST(test_no_listing_right_after_a_refresh_whose_drain_ran_out);
   RUN_TEST(test_slow_listing_reads_do_not_make_an_asked_clip_unprompted);
   RUN_TEST(test_play_index_after_ready_refresh_cut_by_a_pause);
   RUN_TEST(test_play_slot_after_ready_refresh_cut_by_a_pause);

@@ -489,7 +489,11 @@ void FanController::refreshCatalog() {
   }
   // 0.9.19's drain, kept: after a listing longer than the 1 KB this read
   // used to stop at, the MCU gets LIST_QUIET_MS of quiet before the next line.
-  if (settleIfCut(link_, n, REPLY_BUF)) listOwed_ = false;
+  // Timed as listing() times its wait (review 2026-12, fourth): a drain that
+  // ran to LIST_MAX_MS ended with the MCU still printing, so the listing
+  // stays owed.
+  const uint32_t t0 = timeNow();
+  if (settleIfCut(link_, n, REPLY_BUF) && timeNow() - t0 < LIST_MAX_MS) listOwed_ = false;
   f.finish();
   if (!trustRead(f.first(), clean)) {
     // It began with the rest of an earlier listing (#HLFC's get_playinfo got
