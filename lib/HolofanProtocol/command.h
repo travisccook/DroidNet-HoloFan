@@ -22,7 +22,7 @@ enum class CmdType {
 
 struct Cmd {
   CmdType type = CmdType::NONE;
-  int param = 0;   // PLAY_INDEX: 1-based index; PLAY_SLOT: NN 0..99; BRIGHTNESS/VOLUME: level; LOOP: 0=one/1=all; SWITCHER: 0/1
+  int param = 0;   // PLAY_INDEX: 1-based place in the card listing (1-999); PLAY_SLOT: NN 0..99; BRIGHTNESS/VOLUME: level; LOOP: 0=one/1=all; SWITCHER: 0/1
   Cmd() = default;
   Cmd(CmdType t, int p) : type(t), param(p) {}
 };
