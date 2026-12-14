@@ -110,13 +110,15 @@ that listing then comes first in the next read, which counts places from a
 clip further down. So a place (#HLFG's nth, idx=, the refresh's count)
 counts only from a read that begins at the card's first clip: one that
 starts after the MCU has answered get_playinfo or get_setting with nothing
-from it since (the bytes the read's own drain drops before its "s" count
-too; the answer is taken to mean that it has printed what came before: the
-MCU answering a line only then is untried), or whose first clip name is the
-one such a read began with. After a first read that started so and ended
-at a line end before any clip, the second read counts if the wait before
-it read no clip name and ended at a line end; a clip name that wait read
-is the card's first, and the second read counts only if it begins with it.
+from it since (not the get_playinfo #HLFG and #HLFT ask, below; the bytes
+the read's own drain drops before its "s" count too; the answer is taken
+to mean that it has printed what came before: the MCU answering a line
+only then is untried), or whose first clip name is the one such a read
+began with. After a first read that started so and ended at a line end
+before any clip, the second read counts if the wait before it read no clip
+name and ended at a line end, and its own drain dropped nothing; a clip
+name that wait read is the card's first, and the second read counts only
+if it begins with it.
 #HLFG reads again when the first read does not count, and gives badindex
 rather than another clip when neither does; #HLFT plays the clip it found
 with idx=0 (at once when its first read found it on a whole line); the
@@ -126,11 +128,17 @@ gets no answer. #HLFG and #HLFT right after another listing read of the
 fan's, with no answer between, ask get_playinfo first too, so an MCU that
 answers costs them no wait; only without an answer do they wait for 1 s of
 quiet, and no "s" goes to an MCU still printing after 3 s (nor does the
-refresh's wait after a listing over 1 KB count that listing as done when
-it ran to 3 s). Counting stops where a read's first clip name comes again:
-that is the next listing (a card's clip names are unique). (0.9.23:
-host-tested; not yet tried on a fan; whether the MCU ever pauses inside
-its listing is untried.)
+refresh's wait after a listing over 1 KB count that listing as done when it
+ran to 3 s). That answer lifts only the wait: their read still counts only
+if its first clip name is the card's first clip as known, so an MCU that
+answers during a pause in its listing and prints the rest after it gets the
+clip asked for (after a second read) or badindex from #HLFG, never another
+clip; with none known (after a clip lease whose refresh got no answer, or a
+READY read that held no whole clip name) #HLFG gives badindex until a read
+after the PlayInfo poll starts clean. Counting stops where a read's first
+clip name comes again: that is the next listing (a card's clip names are
+unique). (0.9.23: host-tested; not yet tried on a fan; whether the MCU ever
+pauses inside its listing is untried.)
 Maintenance mode still reads the listing into 4 KB: GET /api/clips,
 DELETE's lookup and the uploads' exists check see about 100 names
 (docs/MAINTENANCE_API.md), and the console's raw "mcu s" (and #HLFX s)
@@ -406,7 +414,7 @@ three copies of a 32-name catalog, only the clip count, one clip's name and
 place, the card's first clip name (the listing check above), and #HLFD's
 188-byte line (kept twice: by the controller and for the mesh task).
 .dram0.data, IRAM and the .noinit records did not move. Its image is
-848,176 bytes. The catalog refresh no longer puts a 1 KB reply buffer on
+848,224 bytes. The catalog refresh no longer puts a 1 KB reply buffer on
 the MCU task's stack (its frame is 464 bytes instead of 1,136, by the
 compiler's stack-usage report); the PlayInfo read and the settings read,
 each with a 1 KB buffer (frames of 1,344 and 1,184 bytes), are still the
