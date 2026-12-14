@@ -359,14 +359,18 @@ void FanController::switchBleIfDue() {
 // 0.9.23: one streamed listing, kept as numbers: the card's clip count,
 // #HLFD's line (as many names as fit one mesh command) and the playing
 // clip's position. transactChunks reads the whole listing (on the fan it
-// waits while the MCU is still printing), so nothing is cut or drained.
+// keeps reading while the MCU is still printing), so no name is cut off.
 void FanController::refreshCatalog() {
   holofan::CatalogLine fresh;
   IndexFinder f(0, playing_[0] ? playing_ : nullptr, &holofan::CatalogLine::addThunk, &fresh);
-  if (listing(&IndexFinder::feedThunk, &f) <= 0) {
+  const int n = listing(&IndexFinder::feedThunk, &f);
+  if (n <= 0) {
     setErr("timeout");                 // keep the old count and line
     return;
   }
+  // 0.9.19's drain, kept: after a listing longer than the 1 KB this read
+  // used to stop at, the MCU gets LIST_QUIET_MS of quiet before the next line.
+  settleIfCut(link_, n, REPLY_BUF);
   f.finish();
   dcim_ = fresh;
   learnPosition(playing_, f.position());

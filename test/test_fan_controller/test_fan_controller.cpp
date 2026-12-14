@@ -1229,6 +1229,11 @@ void test_catalog_refresh_counts_a_streamed_listing_over_1kb() {
   TEST_ASSERT_EQUAL(80, fan->clipCount());
   TEST_ASSERT_EQUAL(1, (int)mcu->chunkQuiet.size());
   TEST_ASSERT_EQUAL_UINT32(CHUNK_QUIET_MS, mcu->chunkQuiet[0]);   // the refresh's window, as before
+  // 0.9.19's drain, kept: after a listing over 1 KB the MCU gets LIST_QUIET_MS
+  // of quiet before the next line, as when the refresh read only 1 KB of it.
+  size_t at = mcu->indexOf("s\n");
+  TEST_ASSERT_TRUE(mcu->settledAfter(at));
+  TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->settleQuietAfter(at));
   char out[holofan::REPLY_MAX + 1];
   int n = fan->catalogLine().format(out, sizeof(out));
   TEST_ASSERT_LESS_OR_EQUAL((int)holofan::REPLY_MAX, n);
@@ -1236,6 +1241,13 @@ void test_catalog_refresh_counts_a_streamed_listing_over_1kb() {
 }
 
 // A listing that fits needs no extra wait.
+void test_streamed_catalog_that_fits_is_not_settled() {
+  mcu->streamChunks = true;
+  fan->begin(0);
+  TEST_ASSERT_EQUAL(4, fan->clipCount());
+  TEST_ASSERT_FALSE(mcu->settledAfter(mcu->indexOf("s\n")));
+}
+
 void test_catalog_that_fits_is_not_settled() {
   fan->begin(0);
   size_t s = mcu->indexOf("s\n");
@@ -1591,6 +1603,7 @@ int main(int, char**) {
   RUN_TEST(test_play_slot_needs_the_mcu);
   RUN_TEST(test_catalog_longer_than_the_reply_buffer_is_drained_first);
   RUN_TEST(test_catalog_that_fits_is_not_settled);
+  RUN_TEST(test_streamed_catalog_that_fits_is_not_settled);
   RUN_TEST(test_play_slot_after_a_cut_listing_settles_before_t);
   RUN_TEST(test_boot_line_shows_a_safe_clip_name);
   RUN_TEST(test_unprompted_clip_change_shows_safe_names);
