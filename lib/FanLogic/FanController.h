@@ -85,6 +85,9 @@ class McuLink {
   // pause inside the listing, not its end: the rest of it may still come and
   // be read first by the next line's reply (FanController::listing and
   // trustRead deal with that for its own listing reads).
+  // Returns the bytes handed to feed. 0.9.23 (review 2026-12, fourth): what
+  // the drain before the line drops counts in rxCount() (FanController
+  // takes a read as clean only if rxCount() grew by exactly what it returns).
   // The default collects into 1 KB first (with transact()'s own quiet time)
   // and drops the rest of a longer reply (settleIfCut).
   virtual int transactChunks(const char* line, uint32_t timeoutMs, void (*feed)(void* ctx, const char* b, size_t n),

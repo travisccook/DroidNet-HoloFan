@@ -48,10 +48,19 @@ class FakeMcu : public McuLink {
     }
     return sendOk;
   }
-  bool drainSend(const char* line) override { return send(line); }   // recorded as send() records it
-  uint32_t rx = 0;                                                    // what rxCount() reports
+  bool drainSend(const char* line) override { drain(); return send(line); }   // recorded as send() records it
+  // What rxCount() reports: every byte this fake hands back is counted, as
+  // McuUart's note() counts every byte it reads, drained ones included. A
+  // test adds to it by hand for bytes another reader had from the MCU.
+  uint32_t rx = 0;
   uint32_t rxCount() const override { return rx; }
+  // Review 2026-12 (fourth): bytes waiting in the UART's buffer, which the
+  // next line's drain() drops (counted in rx then, as on McuUart). idle()
+  // puts a rest the MCU prints meanwhile here.
+  uint32_t drainBytes = 0;
+  void drain() { rx += drainBytes; drainBytes = 0; }
   int transact(const char* line, const char* needle, uint32_t timeoutMs, char* reply, size_t size) override {
+    drain();
     lines.push_back(line);
     if (!listRest.empty() && restWait > timeoutMs) {   // still paused: no answer in time (the line is lost)
       restWait -= timeoutMs;
@@ -60,7 +69,7 @@ class FakeMcu : public McuLink {
     }
     std::string r = listRest;                        // a cut listing's rest comes first (streamChunks)
     listRest.clear();
-    if (alive) {
+    if (alive && !stillPrinting) {                   // an MCU still printing answers nothing in time
       if (strcmp(line, "get_setting\n") == 0) {
         if (silentSettings > 0) silentSettings--;
         else r = setting;
@@ -73,6 +82,7 @@ class FakeMcu : public McuLink {
     }
     (void)needle;
     snprintf(reply, size, "%s", r.c_str());
+    rx += (uint32_t)strlen(reply);
     return (int)strlen(reply);
   }
   // 0.9.23: with streamChunks the "s" listing comes in 128-byte pieces, as
@@ -125,8 +135,12 @@ class FakeMcu : public McuLink {
   // printed into the UART's buffer, and the next line's drain() drops it.
   void idle(uint32_t ms) {
     if (listRest.empty()) return;
-    if (restWait <= ms) listRest.clear();
-    else restWait -= ms;
+    if (restWait <= ms) {
+      drainBytes += (uint32_t)listRest.size();
+      listRest.clear();
+    } else {
+      restWait -= ms;
+    }
   }
   bool dropBusyS = false;
   // With a clock (the tests' g_clock): each listing read takes listReadMs of
@@ -140,6 +154,7 @@ class FakeMcu : public McuLink {
                      uint32_t quietMs = CHUNK_QUIET_MS) override {
     chunkQuiet.push_back(quietMs);
     if (!streamChunks) return McuLink::transactChunks(line, timeoutMs, feed, ctx, quietMs);
+    drain();
     lines.push_back(line);
     const bool busy = !listRest.empty();
     if (busy && restWait > timeoutMs) {              // still paused when this read gives up
@@ -161,11 +176,12 @@ class FakeMcu : public McuLink {
       r += fresh;
     }
     if (clock) *clock += listReadMs;
+    rx += (uint32_t)r.size();
     for (size_t i = 0; i < r.size(); i += 128) feed(ctx, r.data() + i, std::min<size_t>(128, r.size() - i));
     return (int)r.size();
   }
   int expect(const char* line, const char* const*, int, uint32_t) override {
-    if (line) lines.push_back(line);
+    if (line) { drain(); lines.push_back(line); }
     return -1;
   }
   std::vector<size_t> settles;   // lines.size() at each read-only settle (collect with no buffer)
@@ -174,6 +190,7 @@ class FakeMcu : public McuLink {
     if (!buf) { settles.push_back(lines.size()); settleQuiet.push_back(quietMs); }
     const std::string r = restIn(quietMs);           // the rest, if it comes inside this wait, is read and dropped
     if (clock && stillPrinting && !buf) *clock += maxMs;
+    rx += (uint32_t)r.size();
     return (int)r.size();
   }
   // The same wait, handing what it reads on in 128-byte pieces (as McuUart);
@@ -186,6 +203,7 @@ class FakeMcu : public McuLink {
     settleQuiet.push_back(quietMs);
     const std::string r = restIn(quietMs);
     if (clock && stillPrinting) *clock += maxMs;
+    rx += (uint32_t)r.size();
     for (size_t i = 0; i < r.size(); i += 128) feed(ctx, r.data() + i, std::min<size_t>(128, r.size() - i));
     return (int)r.size();
   }
@@ -1734,6 +1752,35 @@ void test_play_index_when_the_wait_ends_inside_the_first_clip_name() {
   assertRightClipOrBadindex(n, "t 00-LongClipName.bin\n");
 }
 
+// Review 2026-12 (fourth): McuUart counts a byte in rxCount() only once it
+// reads it, and a listing read's drain() reads (and drops) what waits in the
+// UART's buffer after startsClean() was asked. Here another reader's listing
+// (a raw "s" that read nothing in its own window) began after the fan's
+// PlayInfo poll: its head waits in the buffer and drain() drops it, and its
+// rest, from the 41st clip on, comes first in the read. rx had not changed
+// before the read, so the read passed as clean: #HLFG2 played the 42nd clip,
+// and the 41st became the card's first, so a later read that began there
+// passed too. A read whose drain() dropped bytes is not clean.
+void test_bytes_drained_before_a_listing_read_make_it_unclean() {
+  mcu->streamChunks = true;
+  mcu->list = longListing(80);
+  fan->begin(0);
+  fan->poll(POLL_MS);                                // answered: nothing owed
+  mcu->drainBytes = 40 * 20;                         // the other listing's head, in the buffer
+  mcu->listRest = mcu->list.substr(40 * 20);         // its rest, after the drain
+  mcu->restWait = 0;
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 2, POLL_MS);
+  assertRightClipOrBadindex(n, "t 01-LongClipName.bin\n");
+  fan->poll(2 * POLL_MS);
+  mcu->rx += 7;                                      // an mculog line since: not clean
+  mcu->listRest = mcu->list.substr(40 * 20);         // a read that begins at the 41st clip
+  mcu->restWait = 0;
+  n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 3, 2 * POLL_MS);
+  assertRightClipOrBadindex(n, "t 02-LongClipName.bin\n");
+}
+
 // #HLFC: a refresh that did not come right after an answer asks get_playinfo
 // first (twice if need be). Here the MCU, paused in another reader's
 // listing, answers neither in time, and the refresh's read begins with that
@@ -2263,6 +2310,7 @@ int main(int, char**) {
   RUN_TEST(test_play_index_after_two_pauses);
   RUN_TEST(test_play_slot_after_two_pauses);
   RUN_TEST(test_play_index_when_the_wait_ends_inside_the_first_clip_name);
+  RUN_TEST(test_bytes_drained_before_a_listing_read_make_it_unclean);
   RUN_TEST(test_catalog_refresh_that_begins_past_the_first_clip_keeps_the_old);
   RUN_TEST(test_refresh_after_a_lease_takes_the_card_new_first_clip);
   RUN_TEST(test_refresh_after_a_lease_asks_again_when_the_mcu_is_silent);

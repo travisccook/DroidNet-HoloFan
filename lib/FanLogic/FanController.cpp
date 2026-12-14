@@ -213,7 +213,13 @@ int FanController::sendListing(void (*feed)(void* ctx, const char* b, size_t n),
   char line[MCU_LINE_MAX];
   if (buildLine("s", nullptr, 0, line, sizeof(line)) < 0) return -1;
   if (clean) *clean = startsClean();
+  const uint32_t rx0 = link_.rxCount();
   const int n = link_.transactChunks(line, LIST_TIMEOUT_MS, feed, ctx, quietMs);
+  // Review 2026-12 (fourth): rxCount() counts a byte once the link reads it,
+  // so what waited in the UART's buffer when startsClean() was asked counts
+  // only as transactChunks' drain() drops it: bytes from the MCU since its
+  // answer all the same. The read is clean only if all it read went to feed.
+  if (clean && link_.rxCount() - rx0 != (uint32_t)(n > 0 ? n : 0)) *clean = false;
   // It ended at quietMs of quiet (or gave up): that may be a pause inside
   // the listing, with the rest still to come.
   answeredSinceList_ = false;
