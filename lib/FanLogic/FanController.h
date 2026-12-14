@@ -289,8 +289,9 @@ class FanController {
   // One streamed "s" listing into feed (McuLink::transactChunks), with
   // CHUNK_QUIET_MS as its end; first, if an earlier listing read may have
   // ended at a pause (listOwed_), the wait listingAgain makes. *clean (if
-  // given): the read starts clean (startsClean()). The bytes read, or -1 if
-  // the line could not be built.
+  // given): the read starts clean (startsClean()). The bytes read; -1 when
+  // no "s" went out (the MCU still printing when that wait ran out: the
+  // listing stays owed; or the line could not be built).
   int listing(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, bool* clean = nullptr);
   // 0.9.23: #HLFT's and #HLFG's second read, after a first that lacked the
   // clip or did not begin at the listing's first clip: the first listing is
@@ -307,8 +308,9 @@ class FanController {
   // The "s" and its read for both, and what follows from it: until the MCU
   // answers a query, the listing may still be printing (listOwed_).
   int sendListing(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, uint32_t quietMs, bool* clean);
-  // 0.9.23: the MCU answered get_setting or get_playinfo (it answers a line
-  // only once it has printed what came before it): no listing is still owed.
+  // 0.9.23: the MCU answered get_setting or get_playinfo (a reply that
+  // parses; it answers a line only once it has printed what came before it,
+  // which is untried on a fan): no listing is still owed.
   void noteAnswered();
   // 0.9.23: the MCU has answered since the last "s" of ours, nothing has come
   // from it since (no one else's listing in between) and no clip lease came

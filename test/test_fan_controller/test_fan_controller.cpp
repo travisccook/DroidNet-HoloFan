@@ -27,6 +27,7 @@ class FakeMcu : public McuLink {
   bool applyVolume = false;   // "m <v>" rewrites `setting` with volume v ...
   int dropVolume = 0;         // ... except the first dropVolume of them (MCU busy)
   int silentSettings = 0;     // the next silentSettings get_setting go unanswered (MCU busy)
+  int silentPlay = 0;         // the next silentPlay get_playinfo go unanswered (MCU busy)
   int silentAfterM = 0;       // after each "m", this many get_setting go unanswered
   bool applyBle = true;       // "d" / "c" set the ble field of `setting` off / on (false: the MCU ignores them)
   int dropBle = 0;            // ... except the first dropBle of them (MCU busy)
@@ -64,7 +65,10 @@ class FakeMcu : public McuLink {
         if (silentSettings > 0) silentSettings--;
         else r = setting;
       }
-      else if (strcmp(line, "get_playinfo\n") == 0) r = playinfo;
+      else if (strcmp(line, "get_playinfo\n") == 0) {
+        if (silentPlay > 0) silentPlay--;
+        else r = playinfo;
+      }
       else if (strcmp(line, "s\n") == 0) r = list;
     }
     (void)needle;
@@ -1327,6 +1331,7 @@ void test_play_index_after_a_pause_when_a_busy_mcu_drops_s() {
 // to the busy MCU, and nothing plays.
 void test_no_second_listing_while_the_mcu_still_prints() {
   pausedListing();
+  fan->poll(POLL_MS);                                // answered: nothing owed, the first "s" goes at once
   g_clock = 5000;
   fan->setClock(testNow);
   mcu->clock = &g_clock;
@@ -1334,12 +1339,36 @@ void test_no_second_listing_while_the_mcu_still_prints() {
   size_t n = mcu->lines.size();
   run(CmdType::PLAY_INDEX, 71, g_clock);
   TEST_ASSERT_EQUAL(n + 1, mcu->lines.size());      // the one "s"
+  TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[n].c_str());
   TEST_ASSERT_TRUE(mcu->settledAfter(n));
   TEST_ASSERT_EQUAL_STRING("badindex", fan->status().err);
-  n = mcu->lines.size();
-  run(CmdType::PLAY_SLOT, 70, g_clock);
-  TEST_ASSERT_EQUAL(n + 1, mcu->lines.size());
-  TEST_ASSERT_EQUAL_STRING("noslot", fan->status().err);
+}
+
+// Review 2026-12 (third): the same for the wait before a first read (a
+// listing read of ours, READY's here, with no answer since; a short one, so
+// nothing settled after it). An MCU still printing when that wait runs out
+// gets no "s" at all (err=timeout), and the listing stays owed: the next
+// command waits again, and reads once the MCU is done.
+void test_no_listing_while_the_mcu_still_prints_an_owed_one() {
+  fan->begin(0);
+  g_clock = 5000;
+  fan->setClock(testNow);
+  mcu->clock = &g_clock;
+  mcu->stillPrinting = true;
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 2, g_clock);
+  TEST_ASSERT_EQUAL(n, mcu->lines.size());          // no "s"
+  TEST_ASSERT_TRUE(mcu->settledAfter(n - 1));
+  TEST_ASSERT_EQUAL_STRING("timeout", fan->status().err);
+  run(CmdType::PLAY_SLOT, 3, g_clock);
+  TEST_ASSERT_EQUAL(n, mcu->lines.size());
+  TEST_ASSERT_EQUAL_STRING("timeout", fan->status().err);
+  mcu->stillPrinting = false;                        // it is done
+  size_t st = mcu->settles.size();
+  run(CmdType::PLAY_SLOT, 3, g_clock);
+  TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->settleQuiet[st]);   // still owed: the wait first
+  TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[n].c_str());
+  TEST_ASSERT_EQUAL_STRING("t 03-Name.bin\n", playsSince(n).c_str());
 }
 
 // Review 2026-12: a clip change #HLFG or #HLFT asked for may show up until
@@ -1706,17 +1735,17 @@ void test_play_index_when_the_wait_ends_inside_the_first_clip_name() {
 }
 
 // #HLFC: a refresh that did not come right after an answer asks get_playinfo
-// first. Here the MCU, paused in another reader's listing, does not answer
-// it in time, and the refresh's read begins with that listing's rest: the
-// count and #HLFD's line from before stay, err=timeout, idx=0. Once the MCU
-// has answered, the next #HLFC reads the card again.
+// first (twice if need be). Here the MCU, paused in another reader's
+// listing, answers neither in time, and the refresh's read begins with that
+// listing's rest: the count and #HLFD's line from before stay, err=timeout,
+// idx=0. Once the MCU has answered, the next #HLFC reads the card again.
 void test_catalog_refresh_that_begins_past_the_first_clip_keeps_the_old() {
   mcu->streamChunks = true;
   fan->begin(0);
   fan->poll(POLL_MS);
   TEST_ASSERT_EQUAL(1, fan->status().fileIndex);
   mcu->listRest = "51-Rest.bin\n52-Rest.bin\n";
-  mcu->restWait = 1000;
+  mcu->restWait = 1300;                              // past both get_playinfo and their settles
   mcu->rx += 100;
   size_t n = mcu->lines.size();
   run(CmdType::CATALOG_REFRESH, 0, POLL_MS);
@@ -1737,6 +1766,45 @@ void test_catalog_refresh_that_begins_past_the_first_clip_keeps_the_old() {
 // A clip lease (upload, delete) may change the card's first clip: the
 // refresh after it asks get_playinfo first, and with that answered its read
 // begins at the new first clip, which the next reads are checked against.
+// Review 2026-12 (third): an MCU busy right after an upload may leave the
+// get_playinfo before the end-of-upload refresh unanswered. The refresh asks
+// once more before its read, so one lost answer does not leave n= and
+// #HLFD's line from before the upload.
+void test_refresh_after_a_lease_asks_again_when_the_mcu_is_silent() {
+  fan->begin(0);
+  fan->beginLease();
+  mcu->list = "01-New.bin\n02-Name.bin\n03-Name.bin\n04-Name.bin\n05-Name.bin\n";
+  fan->endLease(true);
+  mcu->silentPlay = 1;
+  const int asked = mcu->count("get_playinfo\n");
+  run(CmdType::CATALOG_REFRESH);
+  TEST_ASSERT_EQUAL(asked + 2, mcu->count("get_playinfo\n"));
+  TEST_ASSERT_EQUAL(5, fan->clipCount());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+}
+
+// Review 2026-12 (third): a reply that holds "PlayInfo" only inside a clip
+// name (an MCU that dropped get_playinfo while it printed a listing with
+// "05-PlayInfoDemo.bin" in it) is a sign of life but no answer: a listing
+// read of ours is still owed, so the next listing read waits first. A reply
+// that parses after such a piece is an answer.
+void test_a_clip_named_playinfo_is_no_answer() {
+  fan->begin(0);                                     // READY's listing: no answer since
+  mcu->playinfo = "05-PlayInfoDemo.bin\n06-Other.bin\n";
+  fan->poll(POLL_MS);
+  TEST_ASSERT_EQUAL((int)FanState::READY, (int)fan->status().state);
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_SLOT, 3, POLL_MS);
+  TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[n].c_str());
+  TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->settleQuietAfter(n - 1));   // the wait before that "s"
+  mcu->playinfo = "05-PlayInfoDemo.bin\nPlayInfo \"03-Name.bin\" playing 1 24\n";
+  fan->poll(2 * POLL_MS);
+  n = mcu->lines.size();
+  run(CmdType::PLAY_SLOT, 4, 2 * POLL_MS);
+  TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[n].c_str());
+  TEST_ASSERT_EQUAL_UINT32(0, mcu->settleQuietAfter(n - 1));   // answered: no wait
+}
+
 void test_refresh_after_a_lease_takes_the_card_new_first_clip() {
   fan->begin(0);
   fan->beginLease();
@@ -2173,6 +2241,7 @@ int main(int, char**) {
   RUN_TEST(test_play_index_after_a_pause_in_a_long_listing);
   RUN_TEST(test_play_index_after_a_pause_when_a_busy_mcu_drops_s);
   RUN_TEST(test_no_second_listing_while_the_mcu_still_prints);
+  RUN_TEST(test_no_listing_while_the_mcu_still_prints_an_owed_one);
   RUN_TEST(test_slow_listing_reads_do_not_make_an_asked_clip_unprompted);
   RUN_TEST(test_play_index_after_ready_refresh_cut_by_a_pause);
   RUN_TEST(test_play_slot_after_ready_refresh_cut_by_a_pause);
@@ -2196,6 +2265,8 @@ int main(int, char**) {
   RUN_TEST(test_play_index_when_the_wait_ends_inside_the_first_clip_name);
   RUN_TEST(test_catalog_refresh_that_begins_past_the_first_clip_keeps_the_old);
   RUN_TEST(test_refresh_after_a_lease_takes_the_card_new_first_clip);
+  RUN_TEST(test_refresh_after_a_lease_asks_again_when_the_mcu_is_silent);
+  RUN_TEST(test_a_clip_named_playinfo_is_no_answer);
   RUN_TEST(test_play_slot_needs_the_mcu);
   RUN_TEST(test_catalog_longer_than_the_reply_buffer_is_drained_first);
   RUN_TEST(test_catalog_that_fits_is_not_settled);

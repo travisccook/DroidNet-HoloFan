@@ -225,10 +225,16 @@ int FanController::sendListing(void (*feed)(void* ctx, const char* b, size_t n),
 // quiet window may have ended at a pause, and nothing after it (an answer to
 // get_setting or get_playinfo, a settle) showed that the MCU was done. Sent
 // at once, the next "s" would reach an MCU about to print the rest. So the
-// MCU first gets listingAgain's wait. A first read with nothing owed (the
-// fan's PlayInfo poll came between) goes at once, as before.
+// MCU first gets listingAgain's wait, and, as there (review 2026-12,
+// third), no "s" if it is still printing when that wait runs out: the
+// listing stays owed. A first read with nothing owed (the fan's PlayInfo
+// poll came between) goes at once, as before.
 int FanController::listing(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, bool* clean) {
-  if (listOwed_) settle(LIST_QUIET_MS, LIST_MAX_MS);
+  if (listOwed_) {
+    const uint32_t t0 = timeNow();
+    settle(LIST_QUIET_MS, LIST_MAX_MS);
+    if (timeNow() - t0 >= LIST_MAX_MS) return -1;
+  }
   return sendListing(feed, ctx, CHUNK_QUIET_MS, clean);
 }
 
@@ -400,13 +406,13 @@ int FanController::readPlay(PlayInfo& p, bool settleIfSilent, uint32_t* askedAt)
   link_.transact(line, "PlayInfo ", PLAYINFO_TIMEOUT_MS, reply, sizeof(reply));
   bool alive = strstr(reply, "PlayInfo") != nullptr;   // proof of life even if it does not parse
   lastPlayParsed_ = false;
-  if (alive) {
-    answered_ = true;
-    noteAnswered();
-  } else if (settleIfSilent) {
-    settle(QUERY_SETTLE_QUIET_MS, QUERY_SETTLE_MAX_MS);
-  }
+  if (alive) answered_ = true;
+  else if (settleIfSilent) settle(QUERY_SETTLE_QUIET_MS, QUERY_SETTLE_MAX_MS);
   if (!parsePlayInfo(reply, p)) return alive ? 0 : -1;
+  // 0.9.23 (review 2026-12, third): only a reply that parses answers this
+  // line; "PlayInfo" alone may be part of a clip name in a listing the MCU
+  // still prints (it dropped the line meanwhile).
+  noteAnswered();
   lastPlayParsed_ = true;
   playParsed_++;
   if (expectClip_ && due(timeNow(), expectClipUntil_)) expectClip_ = false;
@@ -805,8 +811,11 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       // upload's, a clip list's, a raw "s"), so the read then begins at the
       // card's first clip, as READY's does, and finds the playing clip's
       // place. Here, not in refreshCatalog: its 1 KB reply then is not on the
-      // stack under the refresh's line and finder.
-      if (!startsClean()) refreshPlay();
+      // stack under the refresh's line and finder. Asked twice if need be
+      // (review 2026-12, third): an MCU busy right after an upload may miss
+      // the first, and a refresh whose read does not begin at the first clip
+      // keeps n= and #HLFD's line from before.
+      for (int i = 0; i < 2 && !startsClean(); i++) refreshPlay();
       refreshCatalog();
       break;
     case CmdType::BLUETOOTH:
