@@ -27,10 +27,11 @@
 //
 // The hush (FL§5.8): before a change, an MCU exchange starts only when its
 // room fits before the change is due (mayStart); the heartbeat also right
-// after a change (beatMay); the poll's parts by their rooms (pollAllow; the
-// settings read takes the long room while a clip lease's restore is pending,
-// and the Bluetooth switch waits until no list is left). Inside the hush only
-// the change itself and one doubt read run.
+// after a change (beatMay); the poll's parts by their rooms, each asked as it
+// is about to start (pollGate; the settings read takes the long room while a
+// clip lease's restore is pending, and the Bluetooth switch waits until no
+// list is left). Inside the hush only the change itself and one doubt read
+// run.
 //
 // What ends a running list from here (FL§5.9): two PlayInfo readings in a
 // row, each asked LIST_READ_AFTER_MS or more after the last list "t", that
@@ -97,6 +98,9 @@ class ListRunner {                                    // every member starts at 
   // The heartbeat: mayStart(BEAT), or a change finished at or after beatDueAt.
   bool beatMay(uint32_t now, uint32_t beatDueAt) const;
   uint8_t  pollAllow(uint32_t now) const;             // POLL_* for FanController::poll(now, allow)
+  // pollAllow as FanController::poll's gate (ctx: the runner), asked by each
+  // part of a poll as it is about to start.
+  static uint8_t pollGate(void* runner, uint32_t now);
   uint32_t waitMs(uint32_t now) const;                // the MCU task's queue wait: at most 50 ms, never past the change
   int  takeOwnPlays();                                // list t lines sent since the last call
   bool endForMaintenance();                           // any task: cancel(MAINTENANCE)

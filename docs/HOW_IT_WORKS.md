@@ -285,8 +285,10 @@ Loop all seen at a later settings read ends the list (why=taken).
 The hush. The fan's other work with the MCU can hold the link for 0.1 to
 3 s, and the MCU drops a line sent while it is busy. So before each change
 an exchange starts only if it will be over before the change is due: now
-plus its room no later than the due time. Whatever does not fit waits until
-after the change, in its order.
+plus its room no later than the due time. Each exchange is checked as it is
+about to start, so a poll's PlayInfo read is checked again after the
+settings read before it has taken its time. Whatever does not fit waits
+until after the change, in its order.
 
     EXCHANGE                                       ROOM     WHY
     ---------------------------------------------  -------  -----------------------------

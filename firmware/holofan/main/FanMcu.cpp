@@ -238,7 +238,7 @@ static void mcuTask(void*) {
       s_link.heartbeat();
       nextBeat = now + McuUart::HEARTBEAT_PERIOD_MS;
     }
-    s_fan.poll(nowMs(), s_list.pollAllow(nowMs()));
+    s_fan.poll(nowMs(), &fanlogic::ListRunner::pollGate, &s_list);   // each part asks for its own room
     s_list.tick();
     // A list "t" makes the MCU say "play file": those lines are the list's
     // own (its clip line reports them), not news for the [mcu] mirror.

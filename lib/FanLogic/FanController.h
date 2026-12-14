@@ -27,6 +27,9 @@ using NowFn = uint32_t (*)();
 // FanController::poll(now, allow): the parts of a poll that may run. A part
 // left out stays due.
 constexpr uint8_t POLL_SETTINGS = 1, POLL_PLAYINFO = 2, POLL_BLE = 4, POLL_ALL = 7;
+// FanController::poll(now, gate, ctx): the POLL_* parts that may start at
+// `now` (ListRunner::pollGate). A plain function pointer, as NowFn.
+using PollGate = uint8_t (*)(void* ctx, uint32_t now);
 
 // The UART1 link, implemented by firmware/holofan/components/mcu_link and by
 // a fake in the tests. Lines passed in are already framed by buildLine().
@@ -139,6 +142,12 @@ class FanController {
   // read only with POLL_PLAYINFO, the Bluetooth switch only with POLL_BLE (one
   // a settings read found due runs at the next poll that allows it).
   void poll(uint32_t now, uint8_t allow);
+  // The same, but each part asks gate(ctx, t) as it is about to start, t the
+  // clock then: the settings read at `now`, the Bluetooth switch and the
+  // PlayInfo read after it, so a slow settings read cannot carry the PlayInfo
+  // read past a clip list's next change (FL§5.8: each exchange checks its own
+  // room). What the MCU task calls while a list may run.
+  void poll(uint32_t now, PollGate gate, void* ctx);
 
   // Set volume v (1-3) and read it back (up to VOLUME_READS get_setting:
   // the MCU is often busy right after "m"), sending "m" once more only if

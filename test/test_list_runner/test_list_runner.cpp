@@ -80,7 +80,7 @@ struct Rig {
     const uint32_t end = mcu.now + ms;
     while ((int32_t)(mcu.now - end) < 0) {
       run.tick();
-      fan.poll(mcu.now, run.pollAllow(mcu.now));
+      fan.poll(mcu.now, &ListRunner::pollGate, &run);
       pump();
       const uint32_t w = run.waitMs(mcu.now);
       mcu.now += w > 0 ? w : 1;
@@ -373,6 +373,29 @@ void test_restore_after_a_lease_waits_for_the_long_room() {   // Review Focus 2,
   TEST_ASSERT_TRUE(next - read >= LIST_ROOM_LONG_MS);        // not in the ~2.8 s left after entry 1
   TEST_ASSERT_FALSE(r.fan.restorePending());
 }
+// FL§5.8, C2§8.3: each part of a poll checks its own room as it is about to start. The 30 s settings read and
+// the PlayInfo read fall due together and the settings read just fits. A slow one (get_setting unanswered: its
+// 400 ms, then the settle) leaves the PlayInfo read no room: it waits until after the change. One that answers
+// at once leaves it room: it runs right after.
+void test_each_poll_read_checks_its_own_room() {
+  for (bool slow : {true, false}) {
+    Rig r; r.start("#HLFH60210712160200"); r.loopFor(100);   // 21 for 35000 ms: the settings read falls due in it
+    const uint32_t due = r.mcu.first("t 21-Imperial.bin\n").at + 35000;
+    if (slow) r.mcu.setting = "";                            // get_setting goes unanswered
+    r.mcu.now = due - LIST_ROOM_SETTINGS_MS;                 // the settings read just fits; the poll is due too
+    r.runTo(due + 2000);
+    const uint32_t read = r.mcu.first("get_setting\n").at;
+    TEST_ASSERT_EQUAL_UINT32(due - LIST_ROOM_SETTINGS_MS, read);
+    uint32_t pi = 0;                                         // the poll's PlayInfo read after it
+    for (uint32_t a : r.mcu.times("get_playinfo\n")) if (a > read) { pi = a; break; }
+    TEST_ASSERT_NOT_EQUAL(0, pi);
+    if (slow) TEST_ASSERT_TRUE_MESSAGE(pi > due, "the PlayInfo read went inside the hush");
+    else TEST_ASSERT_EQUAL_UINT32(read + FakeTimedMcu::SETTING_REPLY_MS, pi);
+    for (uint32_t a : r.mcu.times("get_playinfo\n"))
+      if (a < due) TEST_ASSERT_TRUE_MESSAGE(a + LIST_ROOM_PLAYINFO_MS <= due, "a PlayInfo read past its room");
+    TEST_ASSERT_EQUAL_UINT32(due, r.mcu.first("t 16-Cantina.bin\n").at);   // the change on time
+  }
+}
 void test_no_list_everything_may_start() {
   Rig r;
   TEST_ASSERT_TRUE(r.run.mayStart(ListWork::LONG, r.mcu.now));
@@ -630,6 +653,7 @@ int main(int, char**) {
   RUN_TEST(test_playinfo_confirm_after_a_long_clip_never_unprompted);
   RUN_TEST(test_rooms_fit_exactly_at_their_edge);
   RUN_TEST(test_restore_after_a_lease_waits_for_the_long_room);
+  RUN_TEST(test_each_poll_read_checks_its_own_room);
   RUN_TEST(test_no_list_everything_may_start);
   RUN_TEST(test_never_bluetooth_during_a_list_and_waits_step_50);
   RUN_TEST(test_beat_runs_after_each_change_with_short_clips);

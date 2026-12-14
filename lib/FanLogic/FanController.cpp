@@ -477,9 +477,16 @@ void FanController::begin(uint32_t now) {
   nextPoll_ = now + NOMCU_RETRY_MS;
 }
 
-void FanController::poll(uint32_t now, uint8_t allow) {
+namespace {
+uint8_t fixedAllow(void* allow, uint32_t) { return *static_cast<const uint8_t*>(allow); }
+}  // namespace
+
+void FanController::poll(uint32_t now, uint8_t allow) { poll(now, &fixedAllow, &allow); }
+
+void FanController::poll(uint32_t now, PollGate gate, void* ctx) {
   now_ = now;
   if (!due(now, nextPoll_)) return;
+  uint8_t allow = gate(ctx, now);
   const bool bleOk = (allow & POLL_BLE) != 0;
   if (st_.state == FanState::NOMCU) {
     if (!(allow & POLL_SETTINGS)) return;            // the retry stays due
@@ -499,8 +506,11 @@ void FanController::poll(uint32_t now, uint8_t allow) {
     }
     return;
   }
-  if (allow & POLL_SETTINGS) periodicSettings(now, bleOk);
-  if (bleOk) switchBleIfDue();
+  if (allow & POLL_SETTINGS) {
+    periodicSettings(now, bleOk);
+    allow = gate(ctx, timeNow());                    // the settings read took its time: the rest asks again
+  }
+  if (allow & POLL_BLE) switchBleIfDue();
   if (!(allow & POLL_PLAYINFO)) return;              // the PlayInfo read stays due
   if (refreshPlay()) misses_ = 0;
   else if (++misses_ >= POLL_MISSES_NOMCU) {

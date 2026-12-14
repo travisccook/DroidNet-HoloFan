@@ -426,7 +426,8 @@ bool ListRunner::beatMay(uint32_t now, uint32_t beatDueAt) const {
   return mayStart(ListWork::BEAT, now) || (changeDone_ && due(changedAt_, beatDueAt));
 }
 
-// The settings read and the PlayInfo read each by their room. The first
+// The settings read and the PlayInfo read each by their room (asked again,
+// through pollGate, when the PlayInfo read is about to start). The first
 // settings read after a clip lease also runs the restore: up to two actions
 // ("m", "k"), each settling for up to ACT_SETTLE_MAX_MS, so it needs the long
 // room (its worst case can still pass it; loop one keeps that harmless). The
@@ -438,6 +439,10 @@ uint8_t ListRunner::pollAllow(uint32_t now) const {
   if (mayStart(ListWork::PLAYINFO, now)) allow |= POLL_PLAYINFO;
   if (!box_ || box_->state() == ListState::IDLE) allow |= POLL_BLE;
   return allow;
+}
+
+uint8_t ListRunner::pollGate(void* runner, uint32_t now) {
+  return static_cast<const ListRunner*>(runner)->pollAllow(now);
 }
 
 // At most WAIT_MAX_MS, and never past the due change.
