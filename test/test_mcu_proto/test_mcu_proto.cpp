@@ -158,28 +158,37 @@ void test_parse_playinfo_rejects_partial() {
   TEST_ASSERT_FALSE(parsePlayInfo("PlayInfo", p));
 }
 
-// Captured on hardware: four names, one per line.
-void test_parse_list() {
-  holofan::Catalog c;
-  TEST_ASSERT_EQUAL(4, parseList("02-Name.bin\n03-Name.bin\n04-Name.bin\n05-Name.bin", c));
-  TEST_ASSERT_EQUAL_STRING("02-Name.bin", c.entries[0].name);
-  TEST_ASSERT_EQUAL_STRING("05-Name.bin", c.entries[3].name);
-  TEST_ASSERT_EQUAL(2, parseList("mculog:list\r\n\r\n02-Name.bin\r\nDCIM recv file list\r\n03-Name.bin\r\n", c));
-  TEST_ASSERT_EQUAL_STRING("03-Name.bin", c.entries[1].name);
-  TEST_ASSERT_EQUAL(0, parseList("", c));
-  TEST_ASSERT_EQUAL(0, c.count);
+// Captured on hardware: four names, one per line. 0.9.23: the catalog
+// refresh reads it with IndexFinder (no names kept, no count cap).
+static int countNames(const char* listing, const char* want, int& position) {
+  IndexFinder f(0, want);
+  f.feed(listing, strlen(listing));
+  f.finish();
+  position = f.position();
+  return f.count();
 }
 
-void test_parse_list_caps_at_catalog_max() {
-  char buf[2048] = {0};
+void test_parse_list() {
+  int pos = 0;
+  TEST_ASSERT_EQUAL(4, countNames("02-Name.bin\n03-Name.bin\n04-Name.bin\n05-Name.bin", "05-Name.bin", pos));
+  TEST_ASSERT_EQUAL(4, pos);
+  TEST_ASSERT_EQUAL(2, countNames("mculog:list\r\n\r\n02-Name.bin\r\nDCIM recv file list\r\n03-Name.bin\r\n", "03-Name.bin", pos));
+  TEST_ASSERT_EQUAL(2, pos);
+  TEST_ASSERT_EQUAL(0, countNames("", "02-Name.bin", pos));
+  TEST_ASSERT_EQUAL(0, pos);
+}
+
+// The 32-name catalog is gone: every clip name counts.
+void test_parse_list_has_no_cap() {
+  std::string buf;
   for (int i = 0; i < 40; i++) {
     char line[24];
     snprintf(line, sizeof(line), "%02d-Clip.bin\n", i);
-    strcat(buf, line);
+    buf += line;
   }
-  holofan::Catalog c;
-  TEST_ASSERT_EQUAL(holofan::CATALOG_MAX, parseList(buf, c));
-  TEST_ASSERT_EQUAL_STRING("31-Clip.bin", c.entries[31].name);
+  int pos = 0;
+  TEST_ASSERT_EQUAL(40, countNames(buf.c_str(), "39-Clip.bin", pos));
+  TEST_ASSERT_EQUAL(40, pos);
 }
 
 void test_raw_mesh_allowlist() {
@@ -569,7 +578,7 @@ int main(int, char**) {
   RUN_TEST(test_parse_playinfo_empty_name);
   RUN_TEST(test_parse_playinfo_rejects_partial);
   RUN_TEST(test_parse_list);
-  RUN_TEST(test_parse_list_caps_at_catalog_max);
+  RUN_TEST(test_parse_list_has_no_cap);
   RUN_TEST(test_raw_mesh_allowlist);
   return UNITY_END();
 }

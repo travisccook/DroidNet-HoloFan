@@ -127,21 +127,6 @@ int formatStatus(const Status& s, char* out, size_t outSize) {
   return (n < 0 || (size_t)n >= outSize) ? -1 : n;
 }
 
-int formatCatalog(const Catalog& c, char* out, size_t outSize) {
-  if (outSize == 0) return 0;
-  size_t limit = outSize - 1 < REPLY_MAX ? outSize - 1 : REPLY_MAX;
-  int n = snprintf(out, outSize, "#HL:FANDCIM n=%d", c.count);
-  if (n < 0 || (size_t)n > limit) { out[0] = '\0'; return 0; }
-  for (int i = 0; i < c.count; ++i) {
-    char item[CLIP_NAME_MAX + 16];
-    int m = snprintf(item, sizeof(item), " %d=%s", i + 1, c.entries[i].name);
-    if (m < 0 || (size_t)(n + m) > limit) break;
-    memcpy(out + n, item, (size_t)m + 1);
-    n += m;
-  }
-  return n;
-}
-
 void CatalogLine::add(const char* name) {
   count_++;
   if (full_ || !name) return;

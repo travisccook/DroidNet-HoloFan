@@ -173,7 +173,7 @@ class SlotNames {
   uint8_t found_[13] = {0};            // one bit per slot 0..99
 };
 
-// A clip name we can put on the wire and keep in the catalog: 5..63 bytes of
+// A clip name we can put on the wire and in a mesh reply: 5..63 bytes of
 // 0x21..0x7E except '^' (the mesh reply delimiter), ending in ".bin".
 bool isClipName(const char* s);
 
@@ -198,14 +198,9 @@ struct PlayInfo {
 };
 bool parsePlayInfo(const char* buf, PlayInfo& out);
 
-// The "s" (list) reply: one name per line, CR/LF tolerated. Keeps lines that
-// pass isClipName() (so "mculog:" lines and headers drop out), in order, up
-// to CATALOG_MAX. Returns the count kept.
-int parseList(const char* buf, holofan::Catalog& out);
-
-// Iterate the "s" reply: advance p past the next line that passes
-// isClipName() and copy it into out (size >= holofan::CLIP_NAME_MAX + 1).
-// False when no such line is left. No count cap (stock allows 100 clips).
+// Iterate a buffered "s" reply (the maintenance API's listing): advance p past
+// the next line that passes isClipName() and copy it into out (size >=
+// holofan::CLIP_NAME_MAX + 1). False when no such line is left. No count cap.
 bool nextClipName(const char*& p, char* out, size_t size);
 
 // Append n bytes of s to the bench trace in buf (`size` bytes, `len` in use,

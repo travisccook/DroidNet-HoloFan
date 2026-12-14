@@ -202,7 +202,7 @@ struct PaceConfig {
   bool     dark = false;
 };
 // A short all-black, silent clip for dark uploads (clipgen --video black,
-// silence). Named to sort last, so the catalog indices of 01-.. stay put.
+// silence). Named to sort last, so the #HLFG positions of 01-.. stay put.
 constexpr const char* BLACK_CLIP = "99-Black.bin";
 
 struct UploadResult {

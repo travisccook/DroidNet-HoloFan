@@ -39,16 +39,12 @@ constexpr size_t REPLY_MAX = 187;
 // Returns the length, or -1 if it did not fit.
 int formatStatus(const Status& s, char* out, size_t outSize);
 
-// "#HL:FANDCIM n=<count> 1=<name> 2=<name> ...". n is always the full count;
-// entries that would push the line past REPLY_MAX chars (or outSize) are left
-// out. Returns the length.
-int formatCatalog(const Catalog& c, char* out, size_t outSize);
-
 // #HLFD (0.9.23): "#HL:FANDCIM n=<count> 1=<name> 2=<name> ...", built while
 // the "s" listing streams in, one name at a time in listing order, so no
 // list of names is kept. n counts every name added (no cap); the names
 // follow from 1 on while the whole line fits one mesh command (REPLY_MAX)
-// and the rest are left off the end, whole: the line formatCatalog gave.
+// and the rest are left off the end, whole (as up to 0.9.22, when n stopped
+// at the 32 names kept).
 class CatalogLine {
  public:
   void add(const char* name);                         // a clip name (isClipName: no space in it)

@@ -322,15 +322,6 @@ bool nextClipName(const char*& p, char* out, size_t size) {
   return false;
 }
 
-int parseList(const char* buf, holofan::Catalog& out) {
-  out.count = 0;
-  const char* p = buf;
-  char name[holofan::CLIP_NAME_MAX + 1];
-  while (out.count < holofan::CATALOG_MAX && nextClipName(p, name, sizeof(name)))
-    strcpy(out.entries[out.count++].name, name);
-  return out.count;
-}
-
 size_t traceAppend(char* buf, size_t size, size_t len, const char* s, size_t n) {
   if (size == 0) return 0;
   if (n > size / 2) { s += n - size / 2; n = size / 2; }

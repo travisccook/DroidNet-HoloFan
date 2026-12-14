@@ -1092,7 +1092,7 @@ void test_actions_let_the_mcu_settle() {
 }
 
 // #HLFT<NN> (0.9.3): the clip whose name starts with NN- / NN_ in the MCU's
-// full listing (not the 32-entry catalog), played with "t" only.
+// full listing, played with "t" only.
 void test_play_slot_plays_the_matching_name() {
   fan->begin(0);
   run(CmdType::PLAY_SLOT, 4);
@@ -1362,7 +1362,7 @@ void test_catalog_refresh() {
   TEST_ASSERT_EQUAL(0, fan->status().fileIndex);   // 02-Name.bin is no longer listed
 }
 
-// No answer to "s": keep the catalog we had.
+// No answer to "s": keep the count and #HLFD line we had.
 void test_catalog_refresh_timeout_keeps_old() {
   fan->begin(0);
   mcu->list = "";
