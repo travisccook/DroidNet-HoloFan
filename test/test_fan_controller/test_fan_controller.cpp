@@ -1243,6 +1243,36 @@ void test_no_second_listing_while_the_mcu_still_prints() {
   TEST_ASSERT_EQUAL_STRING("noslot", fan->status().err);
 }
 
+// Review 2026-12: a clip change #HLFG or #HLFT asked for may show up until
+// EXPECT_CLIP_MS after its "t", not after the command came: the listing
+// reads before the "t" can take seconds on a long card, and in loop one the
+// change then showed as UNPROMPTED.
+void test_slow_listing_reads_do_not_make_an_asked_clip_unprompted() {
+  mcu->setting = "setting on one 2 2 164 F-S12\n";
+  pausedListing();
+  g_clock = 10000;
+  fan->setClock(testNow);
+  mcu->clock = &g_clock;
+  mcu->listReadMs = 3000;                            // each listing read: 3 s
+  run(CmdType::PLAY_INDEX, 71, g_clock);             // two reads: the "t" at 16 s
+  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", mcu->last().c_str());
+  mcu->playinfo = "PlayInfo \"70-LongClipName.bin\" playing 1 24\n";
+  g_clock += QUICK_POLL_MS;
+  fan->poll(g_clock);
+  char out[UNPROMPTED_MAX];
+  TEST_ASSERT_FALSE(fan->takeUnprompted(out, sizeof(out)));
+  run(CmdType::PLAY_SLOT, 75, g_clock);              // the same for #HLFT
+  TEST_ASSERT_EQUAL_STRING("t 75-LongClipName.bin\n", mcu->last().c_str());
+  mcu->playinfo = "PlayInfo \"75-LongClipName.bin\" playing 1 24\n";
+  g_clock += QUICK_POLL_MS;
+  fan->poll(g_clock);
+  TEST_ASSERT_FALSE(fan->takeUnprompted(out, sizeof(out)));
+  mcu->playinfo = "PlayInfo \"76-LongClipName.bin\" playing 1 24\n";   // one nobody asked for
+  g_clock += POLL_MS + EXPECT_CLIP_MS;
+  fan->poll(g_clock);
+  TEST_ASSERT_TRUE(fan->takeUnprompted(out, sizeof(out)));
+}
+
 void test_play_slot_reaches_past_the_catalog() {
   std::string big;
   for (int i = 0; i < 40; i++) {
@@ -1664,6 +1694,7 @@ int main(int, char**) {
   RUN_TEST(test_play_index_after_a_pause_in_a_long_listing);
   RUN_TEST(test_play_index_after_a_pause_when_a_busy_mcu_drops_s);
   RUN_TEST(test_no_second_listing_while_the_mcu_still_prints);
+  RUN_TEST(test_slow_listing_reads_do_not_make_an_asked_clip_unprompted);
   RUN_TEST(test_play_slot_needs_the_mcu);
   RUN_TEST(test_catalog_longer_than_the_reply_buffer_is_drained_first);
   RUN_TEST(test_catalog_that_fits_is_not_settled);

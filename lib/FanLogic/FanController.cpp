@@ -605,6 +605,7 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       }
       if (!f.found()) { setErr("badindex"); return; }
       learnPosition(f.name(), c.param);
+      expectClipUntil_ = timeNow() + EXPECT_CLIP_MS;   // from the "t": the reads before it may take seconds
       // Only "t": the MCU drops a "t" that follows "a" (switcher on) at once.
       playback = act("t", f.name());
       break;
@@ -624,6 +625,7 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       }
       if (!f.found()) { setErr("noslot"); return; }
       learnPosition(f.name(), f.position());
+      expectClipUntil_ = timeNow() + EXPECT_CLIP_MS;   // as PLAY_INDEX
       playback = act("t", f.name());               // "t" only, as PLAY_INDEX
       break;
     }
