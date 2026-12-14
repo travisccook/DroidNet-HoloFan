@@ -93,8 +93,7 @@ Playback (silent):
                     body, so Bluetooth may be how the audio reaches it; if
                     the fan is silent with Bluetooth off, send #HLFA1
 
-Clip lists (HoloFan 0.9.22, not yet tried on a fan; section "Clip lists"
-below):
+Clip lists (HoloFan 0.9.22, run on a fan; section "Clip lists" below):
 
     #HLFH<EE><SS><FFFF>...  play a list of slots, round and round, timed
                     by the fan from each clip's frame count; [list] lines
@@ -119,10 +118,16 @@ Queries (reply, from the fan's cached state; never waits on the MCU):
                     to the MCU never came up)
              list   <p>/<n> while a clip list plays: the entry playing and
                     the list's entries; - otherwise, also while a list
-                    waits or starts (HoloFan 0.9.22, not yet tried on a fan)
+                    waits or starts (HoloFan 0.9.22; on a fan list=2/2 and
+                    list=-; the waiting and starting cases untried)
     #HLFD -> #HL:FANDCIM n=<count> 1=<name> 2=<name> ...
              n is the full count; names that do not fit one mesh command
              (187 chars) are left off the end. Up to 32 clips are kept.
+             On a fan, 0.9.22 with 33 clips on the card answered n=0, and
+             #HLFS gave idx=0 while the 33rd file played: #HLFG and #HLFD
+             are no use past 32 clips (#HLFT, lists, #HLFN / #HLFR and
+             loop all still reach every clip). 0.9.23 (not yet released)
+             drops the 32-name catalog
 
 Diagnostics (bench):
 
@@ -136,9 +141,9 @@ Diagnostics (bench):
              default), hwm <mcu>/<mesh>: the stack high-water marks of
              the MCU task and the mesh task, in bytes (the least free
              stack each has had since boot, read once a second; HoloFan
-             0.9.22, not yet tried on a fan; it can cut up to 14
-             characters off the end of a long last=), last the last bytes
-             received
+             0.9.22; on a fan 1736/2088, before and after lists; it can
+             cut up to 14 characters off the end of a long last=), last
+             the last bytes received
     Unsolicited RTERM lines (0.9.8), sent to the WCB that last sent an
              #HLF/#HLZ command:
              "[fan] MCU at connect: ble on, loop all, br 2, vol 3, angle
@@ -146,20 +151,22 @@ Diagnostics (bench):
              after each ESP boot, at the first command (an OTA or ESP
              reset does not power-cycle the MCU; a relay cycle does).
              "; rst=N", this boot's ESP reset reason as #HLFQ gives it,
-             is new in 0.9.21 (not yet tried on a fan); it ends the
-             "[fan] MCU first settings (read late): ..." line too
-             "[fan] restarted (rst=9)" (HoloFan 0.9.21, not yet tried on
-             a fan): sent by itself, without a command, as soon as the
-             mesh is up after a boot that followed a restart, to the WCB
-             that last sent the fan a command before it. rst is the
-             ESP's reset reason: 1 power-on reset of the ESP alone (RAM
-             kept through a short supply dip), 3 software, 4 crash, 5-7
-             watchdog, 9 brownout. ", in maintenance" is added when the
-             restart came in maintenance mode, which the restart ends.
-             "[fan] restarted after an OTA or restart (rst=3)" instead
-             when the fan restarted itself: the reboot that ends an OTA,
-             a rollback, the console's "mesh restart", or a #HLFY radio
-             that did not come back. Nothing is sent after a real
+             is new in 0.9.21 (on a fan in 0.9.22: rst=3 after an OTA,
+             rst=1 after a power-up); it ends the "[fan] MCU first
+             settings (read late): ..." line too
+             "[fan] restarted (rst=9)" (HoloFan 0.9.21; on a fan in 0.9.22:
+             rst=9 twice, after brownouts, and nothing after a 5 s power
+             cut; the other cases untried): sent by itself, without a
+             command, as soon as the mesh is up after a boot that followed
+             a restart, to the WCB that last sent the fan a command before
+             it. rst is the ESP's reset reason: 1 power-on reset of the ESP
+             alone (RAM kept through a short supply dip), 3 software, 4
+             crash, 5-7 watchdog, 9 brownout. ", in maintenance" is added
+             when the restart came in maintenance mode, which the restart
+             ends. "[fan] restarted after an OTA or restart (rst=3)"
+             instead when the fan restarted itself: the reboot that ends an
+             OTA, a rollback, the console's "mesh restart", or a #HLFY
+             radio that did not come back. Nothing is sent after a real
              power-up (RAM lost), or while no WCB has sent the fan a
              command since its last real power-up
              "[mcu] UNPROMPTED: vol 2->3", "loop one->all",
@@ -282,8 +289,14 @@ docs/MAINTENANCE_API.md.
 
 ## Clip lists: #HLFH, #HLFF, #HLFI (HoloFan 0.9.22)
 
-HoloFan 0.9.22, not yet tried on a fan: everything in this section has
-passed the native tests and builds with ESP-IDF, but has not run on a fan.
+HoloFan 0.9.22. On a fan in the owner's droid (2026-12-14;
+firmware/holofan/README.md, "0.9.22 on a fan"): lists of 2, 8 and 9 clips
+ran 72 changes, all try=1 conf=reply late=0, ms=64-148, none missed; a
+30-entry list started (n=30) and ran; #HLFI, #HLFF and the end by a
+person's command worked. Not yet tried on a fan: a reset during a list
+(resumed, why=reset, why=power), try=2, conf=playinfo, a missed change,
+why=taken, and every refusal. The rest of this section has passed the
+native tests.
 
 A clip list is a row of slots that the fan plays one after another, round
 and round, until something ends it. The fan times each change itself, from
@@ -312,7 +325,8 @@ sender does not become the RTERM target. Typed on the console as
 `hl #HLFH...`, it prints `#HL:ERROR badcmd (<line>)`. Trailing spaces, CR
 and LF are stripped first, as from every line.
 Through a WCB the serial line is `;w16,` plus the command, up to 192
-characters; whether a WCB passes a line that long is not yet tried.
+characters; a WCB in the owner's droid passed a 30-entry line, 192
+characters, to the fan.
 
 The list id is the CRC-32 (zlib's crc32) of the text after #HLFH as
 received, written as 8 lowercase hex digits; every [list] line carries it.
@@ -558,14 +572,17 @@ ends the list first wins. The fan never starts a list by itself.
     #HLZKS<p><hex>  the same SSID, in hex                               saved
     #HLZKP<p><hex>  the same passphrase, in hex (empty = open network)  saved
     #HLZX<p>        enter maintenance mode on profile p (see docs/MAINTENANCE_API.md)
-                    HoloFan 0.9.21 only (not yet tried on a fan): in the
-                    fan's first 20 s after a boot it is held, and the fan
-                    says "[maint] starting up: joining profile <p> in <s> s",
-                    again after every command until the hold ends at 20 s.
-                    A session a WCB's #HLZX started goes back to the mesh
-                    by itself when nobody uses it: "[maint] returning to
-                    mesh (no client came within 120 s)" or "... (no
-                    request for 10 min)" (docs/MAINTENANCE_API.md)
+                    HoloFan 0.9.21 only (on a fan in 0.9.22: the hold, its
+                    first line, the join at 20 s and the 120 s return; the
+                    repeat after each command and the 10 min return
+                    untried): in the fan's first 20 s after a boot it is
+                    held, and the fan says "[maint] starting up: joining
+                    profile <p> in <s> s", again after every command until
+                    the hold ends at 20 s. A session a WCB's #HLZX started
+                    goes back to the mesh by itself when nobody uses it:
+                    "[maint] returning to mesh (no client came within
+                    120 s)" or "... (no request for 10 min)"
+                    (docs/MAINTENANCE_API.md)
     #HLZQ           query (reply):
                     #HL:NODE id=.. name=.. reply=on|off ch=.. q=.. v2=<0|1> up=<0|1>
                              rx=.. rej=.. crc=.. dup=.. rt=.. gu=..

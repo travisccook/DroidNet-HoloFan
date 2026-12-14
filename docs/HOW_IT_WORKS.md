@@ -221,9 +221,14 @@ power-up. The cause is not proven. The likely one is the supply: the first
 seconds after power-up are already its busiest (the MCU starting up, the
 start-up clip at the power-up volume, the power-cycle count written to flash
 at 10 s), and a join adds Wi-Fi at 20 dBm on top. The 20 s hold keeps the
-join clear of all of that. Whether it stops the restarts is not yet tried
-on a fan; 0.9.21 also reports any restart by itself
-("[fan] restarted (rst=N)").
+join clear of all of that. 0.9.21 also reports any restart by itself
+("[fan] restarted (rst=N)"). On 2026-12-14 (fan 0.9.22, in the owner's
+droid) five Syncs asked for 5 s after power-up were each held and finished
+on the first try. In the same session the fan's ESP restarted twice on a
+brownout, 26 s and 56 s after power-up, before the Sync that check started
+60 s after power-up, and reported each (rst=9); the MCU kept playing. So
+restarts come without a join too, and the cause is still not proven. Not
+seen again that day: every later boot was a power-up (rst=1).
 
 `#HLFQ` reports the last reset reason (rst=9 is a brownout);
 docs/SERIAL_COMMANDS.md has the bench instruments.
@@ -232,10 +237,14 @@ docs/SERIAL_COMMANDS.md has the bench instruments.
 
 HoloFan 0.9.22 plays a clip list by itself: one line, `#HLFH...`, gives
 each clip's slot and length in frames, and the fan changes clips on its own
-(docs/SERIAL_COMMANDS.md, "Clip lists"). This is built and host-tested but
-not yet tried on a fan. The measurements quoted here were made on our fan in
-a droid on 2026-12-12, before 0.9.22, with the `t` lines sent from outside
-the fan.
+(docs/SERIAL_COMMANDS.md, "Clip lists"). It ran on a fan in the owner's
+droid on 2026-12-14: lists of 2, 8 and 9 clips made 72 changes, each
+confirmed by the MCU's reply to the first `t` (64-148 ms after it), none
+late and none missed (firmware/holofan/README.md, "0.9.22 on a fan"). Not
+yet tried on a fan: a second `t`, a change confirmed by PlayInfo, a doubt,
+and a reset during a list. The measurements quoted below were made on our
+fan in a droid on 2026-12-12, before 0.9.22, with the `t` lines sent from
+outside the fan.
 
 Why the fan times the clips. The MCU prints nothing when a clip ends: in
 43 restarts and moves between files, in loop one and in loop all, it
@@ -258,7 +267,8 @@ is timed from the one before, never from the start, so errors do not add
 up. EE cuts each clip short so the next `t` lands before the old clip
 restarts. With EE = 60 a `t` should land about 0.4 s before the restart,
 and a second `t` (about 0.28 s after the first) still about 0.1 s before
-it; that is worked out from the measurements, not yet tried with a list.
+it; that is worked out from the measurements, not yet checked on a fan
+(the lists run on it were not filmed, and none needed a second `t`).
 The cost is about 0.4 s off the end of each clip.
 
 Confirm, resend, check. A `t` makes the MCU print "mculog:play file.": on
@@ -358,4 +368,8 @@ lines), none of it on the heap, and its image is 846,176 bytes of the
 whose stack is 4,608 bytes (at most 3.0 KB used on the bench in 0.9.18,
 before lists); a change's reads put 1 KB reply buffers on it, as the
 PlayInfo poll always has. `#HLFQ` reports both tasks' stack high-water marks
-(hwm=) so they can be checked on a fan; not yet measured.
+(hwm=): on a fan, 1,736 bytes free on the MCU task and 2,088 on the mesh
+task, before the lists of 2026-12-14 and the same after two of them (the
+30-entry list and the list with a maintenance session). It was not read in
+the boots of the 8- and 9-clip lists, the longest: the fan loses power each
+time the lift is lowered, so each list ran in a boot of its own.

@@ -15,7 +15,8 @@ Since 0.9.21 no maintenance join starts in the fan's first 20 s after a boot:
 an earlier request is held until then; and a session a WCB's #HLZX started
 goes back to the mesh by itself when nobody uses it: no client within
 120 s, or no new connection for 10 min (lib/FanLogic/MaintStart.h,
-docs/MAINTENANCE_API.md). Neither is tried on a fan yet.
+docs/MAINTENANCE_API.md). Both ran on a fan in 0.9.22 ("0.9.22 on a fan",
+below); the 10-minute limit is untried.
 
 ## Layout
 
@@ -154,60 +155,115 @@ the code is meant to do, not a result. Start with ./build.sh.
           0.9.21: a mesh #HLZX2 about 5 s after     "[maint] starting up: joining profile
           a power-up, then #HLFXget_setting         2 in .. s" at the WCB, again after the
           during the hold                           #HLFX; the fan joins at about 20 s
+                                                    On a fan (0.9.22, L9 below): "joining
+                                                    profile 2 in 14 s", joined at uptime
+                                                    20 s; the #HLFX half untried
     F13   0.9.21, through a WCB (ota_fan.sh's       about 120 s after the IP: "[maint]
           wcbwatch.py path): #HLZX2, nobody         returning to mesh (no client came
           connects                                  within 120 s)"; then #HLFS answers
+                                                    On a fan (0.9.22): PASS, twice
           #HLZX2, one curl /api/info, wait 180 s    /api/info still answers (a client
                                                     that came keeps the session)
           then no request for 10 min                "[maint] returning to mesh (no
                                                     request for 10 min)"
           a Sync, or an upload, that lasts more     completes; the fan stays in
           than 2 min after the IP                   maintenance until its done
+                                                    On a fan (0.9.22): a Sync of 9 clips,
+                                                    1727 s, completed on its first try
           console "hl #HLZX2", nobody connects      still serving after 3 min (console
                                                     and power-cycle sessions: no limit)
           tools/bench/ota_fan.sh                    still OTAs (its 60 s poll covers a
                                                     20 s hold plus the join)
 
-## 0.9.22: not yet tried on a fan
+## 0.9.22 on a fan
 
 0.9.22 (clip lists: #HLFH, #HLFF, #HLFI and the [list] lines;
-docs/SERIAL_COMMANDS.md, "Clip lists") has passed the native tests and
-builds with ESP-IDF. It has not run on a fan. The EXPECT column is what the
-code is meant to do, not a result. Start with an OTA (F1): the boot line
-says HoloFan 0.9.22, and the volume comes back after the OTA's reboot (the
-0.9.21 records in RAM survived). Then a Sync, so DroidNet Signal Booster
-records the new version. The fan is node 16. L3-L5 and L9 need a controller
-that starts lists on the fan: the show control of DroidNet Signal Booster
-("the show" and "the Booster" below).
+docs/SERIAL_COMMANDS.md, "Clip lists") ran on a fan in the owner's droid on
+2026-12-14. The EXPECT column is what the code is meant to do; the "On a
+fan" lines under it are what it did. The fan went to 0.9.22 by an OTA from
+0.9.20 (F1): {"ok":true} on the first try and the boot line ended rst=3;
+then a Sync (so DroidNet Signal Booster records the new version) finished
+in 10 s, and #HLFS showed the volume back at 3. An OTA from 0.9.21 is
+untried. The fan is node 16. L3-L5 and L9 need a controller that starts
+lists on the fan: the show control of DroidNet Signal Booster ("the show"
+and "the Booster" below).
 
     STEP  WHAT                                      EXPECT
     ----  ----------------------------------------  ----------------------------------------
     L1    #HLFQ, then #HLFS                         note hwm=<mcu>/<mesh>: under about 512
                                                     bytes free on the MCU task means its
                                                     stack grows by 512; #HLFS ends list=-
+                                                    On a fan: PASS. hwm=1736/2088 before
+                                                    the lists, and the same after the
+                                                    30-entry list (L7, 3 changes) and
+                                                    the L9 list; not read in the boots
+                                                    of the 8- and 9-clip lists in L3 (the
+                                                    fan loses power at each Lower); list=-
     L2    ;w16,#HLFH60 plus two entries, typed      [list] started, then a [list] clip per
           on a WCB; then #HLFI, #HLFS and #HLFF     change with try=1 and ms= under 280;
                                                     #HLFI answers playing ...; #HLFS shows
                                                     list=<p>/2; #HLFF gives ended
                                                     why=#HLFF and the clip keeps looping
+                                                    On a fan: PASS. 8 changes over 4 laps,
+                                                    all try=1 conf=reply ms=65-92 late=0;
+                                                    #HLFI playing ... next=481 slots=0910;
+                                                    list=2/2; #HLFF: ended why=#HLFF
+                                                    pos=2/2 lap=4, the clip kept looping
+                                                    (loop=one), then list=-
     L3    two real lists started by the show,       count clean changes, old-clip
           filmed, at least 2 laps each (about       restarts, try=2, missed lines and any
           40-60 minutes in all)                     list that stops by itself; compare
                                                     with a film of the same lists timed by
                                                     the Booster; note late= and ms=
+                                                    On a fan: an 8-clip list (84 s a lap),
+                                                    29 changes over 3.6 laps, and a 9-clip
+                                                    list, 35 changes over 4 laps: all
+                                                    try=1 conf=reply late=0, ms=64-148, no
+                                                    missed line, no try=2, no list stopped
+                                                    by itself. Not filmed: old-clip
+                                                    restarts and the comparison untried
     L4    a person wins: a clip play and a volume   each ends the list (ended why=#HLFT,
           change from the Booster, and              why=#HLFV, ...); the Booster's show
           ;w16,#HLFT05 typed on another WCB         follows
+                                                    On a fan: PASS. A clip play from the
+                                                    Booster's HoloFan tab and from a Home
+                                                    button, the Home volume slider set to
+                                                    the volume it had, and ;w16,#HLFT05
+                                                    typed on a WCB each ended the list; the
+                                                    show followed, and the list started
+                                                    again cleanly after each
     L5    restart the Booster that started the      the hologram keeps rotating; the
           list, mid-list                            Booster shows the list again within
                                                     about 10 s (it asks #HLFI)
+                                                    On a fan: PASS. The Booster's web
+                                                    service restarted mid-list: the fan
+                                                    went on changing clips (it reported
+                                                    pos 3, 4 and 5 meanwhile), and the
+                                                    show followed the list again 10.5 s
+                                                    after the Booster came back
     L6    lower the lift, and STOP, mid-list        no [list] line (both chips lose power)
+                                                    On a fan: PASS. Lower: no [list] line;
+                                                    STOP cut the fan's power too
           a list with a clip past the 32nd file     it plays (a list does not use the
           on the card                               32-name catalog)
+                                                    On a fan: PASS. The 9-clip list in L3
+                                                    had the card's 33rd file; it played
+                                                    every lap
     L7    a 30-entry test list through a WCB        started n=30 (whether a WCB passes a
           (;w16, plus 187 characters)               192-character line is untried)
+                                                    On a fan: PASS. Typed on a WCB with the
+                                                    lift down: started n=30 e=60 skip=-,
+                                                    changes try=1; #HLFF ended it. The WCB
+                                                    passed the 192-character line
     L8    every "[fan] restarted" during the        resumed or ended why=reset follows
           lists above                               each; read hwm= again at the end
+                                                    On a fan: no restart came during a
+                                                    list (every boot was a power-up,
+                                                    rst=1), so resumed and why=reset are
+                                                    untried. hwm=1736/2088 after the L9
+                                                    list and its maintenance session (the
+                                                    last reading); not read after the 8-
+                                                    and 9-clip lists (L1)
     L9    maintenance during a list: power the      "[maint] starting up: joining profile
           fan up with a list (the show, from a      2 in <s> s", and the list's clip lines
           lowered lift); in the fan's first 20 s    go on. At uptime 20 s "[list] ended
@@ -216,13 +272,46 @@ that starts lists on the fan: the show control of DroidNet Signal Booster
                                                     fan goes quiet; the session returns to
                                                     the mesh by itself (no client within
                                                     120 s)
+                                                    On a fan: PASS. #HLZX2 at uptime about
+                                                    5 s: "joining profile 2 in 14 s", the
+                                                    clip lines went on; at uptime 20 s
+                                                    ended why=maintenance pos=2/8 lap=1,
+                                                    and the show noted it; back on the
+                                                    mesh after 120 s with no client,
+                                                    volume 3 again
           with one Wi-Fi profile p not set:         "[maint] refused: profile not set";
           #HLZX<p> during a list (both set: skip    the list goes on
           it; never clear a profile on a droid
-          to make it)
+          to make it)                               Not run: both profiles are set
     L10   every step above passed                   release/manifest.json
                                                     tested_on_hardware: true; publish
                                                     0.9.22
+                                                    Set 2026-12-14, with the owner's OK,
+                                                    before every step passed: L3's film
+                                                    and comparison, L8 and L9's second
+                                                    half are still open, and what is
+                                                    marked untried above still is
+
+Past 32 clips, 0.9.22's known limit. With 33 clips on the card (after a
+Sync of 9 more): #HLFD answered n=0, the fan's "[fan] MCU READY" line said
+32 clips, and #HLFS gave idx=0 while the 33rd file played; after #HLFG33
+the next #HLFS got no answer. So #HLFG and #HLFD are no use past 32 clips.
+Everything that finds a clip by its slot or by the card's own order still
+worked: ten #HLFT plays of the 33rd file from the HoloFan tab (the Booster
+saw 9 of them confirmed; one confirmation was missed), raw #HLFX t of it
+alternating with #HLFT16 (every one played), loop all and #HLFN / #HLFR
+into and out of it, and the 9-clip list in L3. 0.9.23 (not yet released)
+drops the 32-name catalog.
+
+Restarts. Twice, in one session before the lists, while the droid ran a
+test build of DroidNet Signal Booster, the fan's ESP restarted on a
+brownout 26 s and 56 s after power-up: "[fan] restarted (rst=9)" reached
+the WCB each time, and the controller kept playing. Not seen again: every
+later boot was a power-up (rst=1), and no restart came during a list. A
+5 s power cut gave one boot line (rst=1) and no restart report. Five Syncs
+asked for 5 s after power-up each waited for the 20 s hold (the Booster
+said it was waiting 9-10 s "for the fan to finish starting") and finished
+in 22-24 s, on the first try.
 
 ## Safety rules in the code
 

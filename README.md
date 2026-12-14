@@ -78,7 +78,7 @@ owners.
 ## What has been tested
 
 One fan: an Atom PRO (model F-S12, stock firmware 1.1.0), in one droid,
-since October 2026, updated over Wi-Fi from firmware 0.6 to 0.9.12. Its first
+since October 2026, updated over Wi-Fi from firmware 0.6 to 0.9.22. Its first
 flash went through a SparkFun RedBoard Artemis used as a USB-serial
 passthrough (tools/holofan_uart_bridge).
 
@@ -90,7 +90,20 @@ firmware/holofan/README.md ("0.9.19: not yet tried on a fan") pass; F2, F10,
 F11 and the console half of F12 are still untried, and F6 only with a
 listing under 1 KB.
 
-Firmware 0.9.22 (clip lists) has not yet run on a fan.
+Firmware 0.9.22 (clip lists) has run on a fan, in the owner's droid, on
+2026-12-14: lists of 2, 8 and 9 clips with every change on the first try,
+none late or missed, and a 30-entry list; a person's command ended the
+list each time; and 0.9.21's 20 s maintenance hold and its return to the
+mesh after 2 minutes with no client. firmware/holofan/README.md ("0.9.22
+on a fan") has each check. Not yet tried: a restart during a list; and the
+lists were not filmed. Twice, in one session while the droid ran a test
+build of DroidNet Signal Booster, the fan's ESP restarted on a brownout
+(rst=9) 26 s and 56 s after power-up, and reported it; not seen again.
+
+0.9.22 keeps a catalog of at most 32 clip names: with 33 clips on the
+card, #HLFD answered n=0 and #HLFS idx=0, so #HLFG and #HLFD are no use
+past 32 clips. #HLFT, clip lists, next / previous and loop all play every
+clip. 0.9.23 (not yet released) drops the 32-name catalog.
 
 ---
 
@@ -331,7 +344,8 @@ about three actions a second: the fan's controller needs time between them.
 
 Playback:
 
-    #HLFG<n>        play clip n of the clip list (1-based, the order of #HLFD)
+    #HLFG<n>        play clip n of the clip list (1-based, the order of #HLFD;
+                    at most 32 clips on the card in 0.9.22)
     #HLFT<NN>       play the clip whose name starts with NN- or NN_ (0-99),
                     e.g. #HLFT03 for 03-Stars.bin
     #HLFP           pause
@@ -342,7 +356,7 @@ Playback:
     #HLFF           stop that list; the clip playing keeps looping (0.9.22)
     #HLFI           ask what that list is doing (0.9.22)
 
-The last three are new in 0.9.22 and not yet tried on a fan. #HLFH and
+The last three are new in 0.9.22 and have run on a fan. #HLFH and
 #HLFI answer with [list] lines to the WCB that sent them;
 docs/SERIAL_COMMANDS.md ("Clip lists") has the format.
 
@@ -389,12 +403,12 @@ yourself for firmware updates): send `#HLZX1` (Wi-Fi profile 1), or
 power-cycle the fan three times in a row, each time on for 2 to 10 s. The
 fan leaves the mesh, joins your Wi-Fi and answers at http://holofan.local.
 Since 0.9.21 it waits until it has been on for 20 s first, and says so:
-"[maint] starting up: joining profile 1 in 12 s" (not yet tried on a fan).
-Also since 0.9.21 (not yet tried on a fan either), when `#HLZX` started
-it, the fan goes back to the mesh by itself if nothing connects to it
-within 2 minutes of joining, or if nothing new connects for 10 minutes
-after that, so start the update soon after it answers. Started with power
-cycles, it waits for you.
+"[maint] starting up: joining profile 1 in 12 s" (seen on a fan in
+0.9.22). Also since 0.9.21, when `#HLZX` started it, the fan goes back to
+the mesh by itself if nothing connects to it within 2 minutes of joining
+(seen on a fan in 0.9.22), or if nothing new connects for 10 minutes after
+that (not yet tried on a fan), so start the update soon after it answers.
+Started with power cycles, it waits for you.
 
 **Keep a WCB switched on and in range while you update.** The new image must
 hear the mesh within 30 s of booting, or the fan rolls back to the previous

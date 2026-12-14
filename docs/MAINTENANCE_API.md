@@ -25,12 +25,11 @@ reset reason; before, only a power-on boot cleared it. Host-tested; not yet
 tried on a fan).
 The fan's UART0 console also takes "mesh maint <p>".
 
-HoloFan 0.9.21 only (host-tested; not yet tried on a fan): the fan starts no
-join in its first 20 s after a boot (a join a few seconds after power-up was
-followed by an ESP restart once; docs/HOW_IT_WORKS.md, section 7). A
-request that comes earlier (#HLZX, "mesh maint", the third power cycle) is
-held, and the fan says so (on its console, and on RTERM to the WCB that
-last sent it a command):
+HoloFan 0.9.21 only: the fan starts no join in its first 20 s after a boot
+(a join a few seconds after power-up was followed by an ESP restart once;
+docs/HOW_IT_WORKS.md, section 7). A request that comes earlier (#HLZX,
+"mesh maint", the third power cycle) is held, and the fan says so (on its
+console, and on RTERM to the WCB that last sent it a command):
 
     [maint] starting up: joining profile <p> in <s> s
 
@@ -41,6 +40,13 @@ enters maintenance as above. A newer request during the hold replaces the
 held one, so only the last runs, except a held power-cycle entry, which
 nothing replaces. The power-cycle entry therefore starts at about 20 s
 after the third power-up, not 2 s.
+
+On a fan in 0.9.22: a #HLZX about 5 s after a power-up got "[maint]
+starting up: joining profile 2 in 14 s", the fan stayed on the mesh (a
+clip list's lines kept coming) and joined at 20 s; five Syncs asked for 5 s
+after power-up each waited, then finished on the first try. Host-tested
+only: the console and power-cycle requests, the line repeated after a
+command, a newer request replacing a held one, and the refusals at 20 s.
 
 HoloFan 0.9.12: the fan plays at volume 1 while it is in maintenance, where
 Wi-Fi transmits at full power. The volume it had comes back 5 s after the
@@ -85,9 +91,11 @@ WCB that last commanded it: "[fan] restarted (rst=N), in maintenance", or
 "[fan] restarted after an OTA or restart (rst=3)" after the reboot that ends
 an OTA (docs/SERIAL_COMMANDS.md). Not yet tried on a fan.
 
-HoloFan 0.9.21 only (host-tested; not yet tried on a fan): a session that
-#HLZX from a WCB started goes back to the mesh by itself when nobody uses
-it, and says why, on the fan's console and on RTERM to that WCB:
+HoloFan 0.9.21 only: a session that #HLZX from a WCB started goes back to
+the mesh by itself when nobody uses it, and says why, on the fan's console
+and on RTERM to that WCB (on a fan in 0.9.22: the 120 s return, twice, and
+a 29-minute Sync that kept its session; the 10 min return and the console
+and power-cycle sessions are host-tested only):
 
 - no client connects within 120 s of the HTTP server starting (the fan got
   its IP address):
