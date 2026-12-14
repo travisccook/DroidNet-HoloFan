@@ -95,11 +95,19 @@ MCU has been quiet for 300 ms (at most 3 s) after every action, which is why
 the mesh commands are queued and paced. Since 0.9.19 it also waits (at most
 3 s more) after a clip listing that filled its buffer or was still being
 printed at the timeout, and before it deletes the partial file of a failed
-upload (host-tested; not yet tried on a fan). Since 0.9.23 no listing is
-buffered: the fan reads it in 128-byte pieces as it arrives and keeps only
-counts (the clip count, a clip's place) and #HLFD's one line, so the card
-may hold as many clips as fit; the clip list refresh still waits that 1 s of
-quiet after a listing over 1 KB.
+upload (host-tested; not yet tried on a fan). Since 0.9.23 the mesh side
+buffers no listing: #HLFG, #HLFT and the catalog refresh (#HLFD's n=, the
+boot line's clip count, idx=) read it in 128-byte pieces as it arrives and
+keep only counts (the clip count, a clip's place) and #HLFD's one line, so
+they have no cap on the number of clips. Their limit is time: they see the
+names the MCU prints within about 4.5 s of an "s", about 100 KB at the
+link's 230400 baud (how fast the MCU lists a large card is not measured).
+The catalog refresh still waits that 1 s of quiet after a listing over 1 KB,
+and #HLFT / #HLFG wait for it before they read the listing a second time.
+Maintenance mode still reads the listing into 4 KB: GET /api/clips,
+DELETE's lookup and the uploads' exists check see about 100 names
+(docs/MAINTENANCE_API.md), and the console's raw "mcu s" (and #HLFX s)
+shows its first 1 KB. (0.9.23: host-tested; not yet tried on a fan.)
 
 At every power-up the MCU starts at volume 3, Bluetooth on, loop all, and a
 clip upload resets it to the same state; after an upload the firmware puts
@@ -367,9 +375,10 @@ PlayInfo poll always has. `#HLFQ` reports both tasks' stack high-water marks
 
 The 0.9.23 build has 5,712 bytes less static RAM than 0.9.22 (.bss 41,376
 bytes instead of 47,088; the heap grows by as much): the fan no longer keeps
-three copies of a 32-name catalog, only the clip count, one clip's place and
-#HLFD's 188-byte line. .dram0.data, IRAM and the .noinit records did not
-move. Its image is 846,512 bytes. The catalog refresh no longer puts a 1 KB
+three copies of a 32-name catalog, only the clip count, one clip's name and
+place, and #HLFD's 188-byte line (kept twice: by the controller and for the
+mesh task). .dram0.data, IRAM and the .noinit records did not
+move. Its image is 846,640 bytes. The catalog refresh no longer puts a 1 KB
 reply buffer on the MCU task's stack (its frame is 368 bytes instead of
 1,136, by the compiler's stack-usage report); the PlayInfo poll and the
 settings read, each with a 1 KB buffer, are still the largest.

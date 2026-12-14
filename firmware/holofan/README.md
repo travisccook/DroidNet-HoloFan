@@ -172,8 +172,9 @@ the code is meant to do, not a result. Start with ./build.sh.
 
 0.9.23 (no 32-clip limit: #HLFG<n> plays the nth clip of the card listing,
 #HLFD's n= is the card's count, idx= is the place a listing read found, and
-#HLFT / #HLFG read the listing once more before noslot / badindex) has
-passed the native tests and builds with ESP-IDF. It has not run on a fan.
+#HLFT / #HLFG let the first listing finish and read it once more before
+noslot / badindex) has passed the native tests and builds with ESP-IDF. It
+has not run on a fan.
 The EXPECT column is what the code is meant to do, not a result. A card with
 more than 32 clips (a listing over 1 KB) shows the most.
 
@@ -183,13 +184,19 @@ more than 32 clips (a listing over 1 KB) shows the most.
                                                     READY: N clips" is the card's count;
                                                     hwm=<mcu> not below 0.9.22's
     G2    #HLFD                                     n= the card's count (GET /api/clips in
-                                                    maintenance), names from 1= in the
+                                                    maintenance, on a card it lists whole:
+                                                    about 100 names), names from 1= in the
                                                     card's order, one mesh line
     G3    #HLFG<n> for the last clip on the card,   that clip plays; #HLFS err=none and
           and for one past the 32nd                 idx=<n>
     G4    #HLFG<count+1>, then #HLFT of a slot      nothing plays; err=badindex, then
-          the card does not have                    err=noslot, each about 1-1.5 s later
-                                                    than on 0.9.22 (two listing reads)
+          the card does not have                    err=noslot. Each reads the listing
+                                                    twice, with a 1 s wait between: noslot
+                                                    about 2 s plus one listing's time
+                                                    later than on 0.9.22; badindex about
+                                                    2.4 s plus two listings' time after
+                                                    the command (0.9.22 answered it at
+                                                    once, from its catalog)
     G5    #HLFT<NN> of the clip listed last;        it plays, idx= its place; after #HLFN
           then #HLFN, #HLFS, #HLFC, #HLFS           idx=0, after #HLFC its place again
     G6    F6 above (#HLFC, #HLFT, console "mcu s"   the command after each is still

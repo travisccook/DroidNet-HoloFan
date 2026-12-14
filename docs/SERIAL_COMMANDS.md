@@ -68,20 +68,30 @@ Playback (silent):
     #HLFG<n>        play the nth clip on the card (1-based, the order of
                     #HLFD and of the MCU's listing; n 1-999). The fan reads
                     the MCU's full card listing each time, so any n the card
-                    has works (HoloFan 0.9.23; up to 0.9.22 only the first
-                    32). n past the card's clips: nothing plays, #HLFS
-                    err=badindex
+                    has works (HoloFan 0.9.23, host-tested; not yet tried on
+                    a fan; up to 0.9.22 only the first 32). n past the
+                    card's clips: nothing plays, #HLFS err=badindex. No
+                    answer to the listing at all (a silent MCU, or an empty
+                    card if the MCU then prints nothing: untried):
+                    err=timeout (up to 0.9.22 an empty card gave badindex)
     #HLFT<NN>       play by slot (HoloFan 0.9.3): the first clip on the card
                     whose name starts with NN- or NN_ (NN 0-99, one or two
                     digits, e.g. #HLFT03 or #HLFT3). The fan reads the MCU's
                     full card listing each time.
                     No such clip: nothing plays, #HLFS err=noslot
-                    #HLFT and #HLFG read the listing once more, with 1 s
-                    instead of 350 ms of quiet as its end, when the first
-                    read lacks the clip (an "s" reply may go on after a
-                    pause), so noslot and badindex come about 1-1.5 s later
-                    than a clip that plays (HoloFan 0.9.23, host-tested; not
-                    yet tried on a fan)
+                    #HLFT and #HLFG read the listing once more when the
+                    first read lacks the clip (an "s" reply may go on after
+                    a pause): the fan lets the first listing finish (1 s of
+                    quiet, at most 3 s), then reads it again with 1 s
+                    instead of 350 ms of quiet as its end. So noslot and
+                    badindex come about 2 s plus the listing's own time
+                    later than a clip that plays. An MCU still printing when
+                    that 3 s ends gets no second "s" (noslot / badindex).
+                    Each read sees the names the MCU prints within about
+                    4.5 s of its "s": about 100 KB at the link's 230400
+                    baud, but how fast the MCU lists a large card is not
+                    measured. (HoloFan 0.9.23, host-tested; not yet tried on
+                    a fan)
     #HLFP           pause
     #HLFN / #HLFR   next / previous
     #HLFB<1-3>      brightness
@@ -119,13 +129,14 @@ Queries (reply, from the fan's cached state; never waits on the MCU):
              st     READY, or NOMCU when the LED/SD MCU does not answer (playback
                     commands are then dropped; the fan keeps retrying every 10 s)
              idx    the clip's place in the card listing (1-based), as the
-                    last listing read that found it gave it: the clip list
+                    last listing read that found it gave it: the catalog
                     refresh (READY, #HLFC, the end of an upload), #HLFG,
                     #HLFT. 0 when no such read has found the clip playing
                     since it started (loop all moving on, #HLFN / #HLFR, a
                     clip list's change; #HLFC finds it) or it is not on the
-                    card. HoloFan 0.9.23: no clip names are kept on the fan;
-                    up to 0.9.22 idx followed every clip among the first 32
+                    card. HoloFan 0.9.23 (host-tested; not yet tried on a
+                    fan): no clip names are kept on the fan; up to 0.9.22
+                    idx followed every clip among the first 32
              name   clip name (first 24 chars), - if none
              play   ing (playing), idle, or ? (unknown)
              prog / total   playback progress as the MCU reports it
@@ -139,10 +150,17 @@ Queries (reply, from the fan's cached state; never waits on the MCU):
                     the list's entries; - otherwise, also while a list
                     waits or starts (HoloFan 0.9.22, not yet tried on a fan)
     #HLFD -> #HL:FANDCIM n=<count> 1=<name> 2=<name> ...
-             n is the number of clips on the card at the last clip list
-             refresh (READY, #HLFC, the end of an upload); the names that
+             n is the number of clips the last catalog refresh (READY,
+             #HLFC, the end of an upload) read on the card; the names that
              do not fit one mesh command (187 chars) are left off the end.
-             HoloFan 0.9.23: n has no cap (up to 0.9.22 it stopped at 32)
+             HoloFan 0.9.23 (host-tested; not yet tried on a fan): n has no
+             cap (up to 0.9.22 it stopped at 32). The refresh reads the
+             names the MCU prints within about 4.5 s, as #HLFT, and ends
+             at 350 ms of quiet, as in 0.9.22: should the MCU pause longer
+             than that partway through its listing (whether it ever does
+             is untried), n and the boot line's clip count hold only the
+             names before the pause, and a clip after it shows idx=0
+             (until #HLFG or #HLFT plays it)
 
 Diagnostics (bench):
 
