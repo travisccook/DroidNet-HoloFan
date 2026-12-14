@@ -78,8 +78,15 @@ class SlotFinder {
   explicit SlotFinder(const char* exact) : slot_(-1), exact_(exact) {}
   void feed(const char* b, size_t n);
   void finish();
+  // 0.9.23: forget what was read, so a second read (after a gap in the
+  // listing) starts again from its first line.
+  void restart();
   bool found() const { return found_; }
   const char* name() const { return name_; }
+  // 0.9.23: the found name's place among the listing's clip names
+  // (isClipName), 1-based; 0 when nothing was found (or the exact name found
+  // is no clip name). #HLFS idx=.
+  int position() const { return pos_; }
   static void feedThunk(void* ctx, const char* b, size_t n) { static_cast<SlotFinder*>(ctx)->feed(b, n); }
 
  private:
@@ -91,6 +98,46 @@ class SlotFinder {
   bool over_ = false;                  // the line is longer than a clip name may be
   char name_[holofan::CLIP_NAME_MAX + 1] = {0};
   bool found_ = false;
+  int seen_ = 0;                       // clip names read so far, the found one included
+  int pos_ = 0;
+};
+
+// #HLFG<n> and the catalog refresh (0.9.23): the clip names (isClipName) of
+// a streamed "s" listing, in listing order, read as SlotFinder reads lines
+// (LF or CR ends one; finish() takes a last line without one; a line longer
+// than a clip name is skipped whole). It counts them, keeps the nth when
+// nth >= 1, finds the 1-based position of `want` when given (its first
+// match), and hands every name to `sink` when given (#HLFD's line). No other
+// name is kept, so a listing of any length needs no buffer and no cap.
+class IndexFinder {
+ public:
+  using Sink = void (*)(void* ctx, const char* name);
+  explicit IndexFinder(int nth, const char* want = nullptr, Sink sink = nullptr, void* sinkCtx = nullptr)
+      : nth_(nth), want_(want), sink_(sink), sinkCtx_(sinkCtx) {}
+  void feed(const char* b, size_t n);
+  void finish();
+  // Forget what was read: a second read counts from the first name again
+  // (a sink would be handed the names again).
+  void restart();
+  int  count() const { return count_; }
+  bool found() const { return found_; }             // the nth name was read
+  const char* name() const { return name_; }        // the nth name, "" until found
+  int  position() const { return pos_; }            // want's position, 0 = not listed
+  static void feedThunk(void* ctx, const char* b, size_t n) { static_cast<IndexFinder*>(ctx)->feed(b, n); }
+
+ private:
+  void endLine();
+  int nth_;
+  const char* want_;
+  Sink sink_;
+  void* sinkCtx_;
+  char cur_[holofan::CLIP_NAME_MAX + 1] = {0};
+  size_t len_ = 0;
+  bool over_ = false;                  // the line is longer than a clip name may be
+  char name_[holofan::CLIP_NAME_MAX + 1] = {0};
+  bool found_ = false;
+  int count_ = 0;
+  int pos_ = 0;
 };
 
 // #HLFH (0.9.22): SlotFinder's rule for every distinct slot of a list at

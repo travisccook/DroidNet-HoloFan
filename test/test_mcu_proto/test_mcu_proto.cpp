@@ -1,4 +1,5 @@
 #include <unity.h>
+#include <algorithm>
 #include <string>
 #include <stdio.h>
 #include <string.h>
@@ -328,6 +329,121 @@ void test_slot_skips_names_unsafe_to_send() {
   TEST_ASSERT_EQUAL_STRING("04-Short.bin", slotOf(4, {longName.c_str()}).c_str());
 }
 
+// 0.9.23: the found name's place among the listing's clip names (idx= in #HLFS).
+void test_slot_position_counts_clip_names_only() {
+  SlotFinder f(5);
+  const char* l = "DCIM recv file list\nmculog:x\n01-A.bin\n02 bad.bin\n03-B.bin\n05-C.bin\n06-D.bin\n";
+  f.feed(l, 9); f.feed(l + 9, strlen(l) - 9); f.finish();
+  TEST_ASSERT_TRUE(f.found());
+  TEST_ASSERT_EQUAL(3, f.position());                // 01-A, 03-B, 05-C
+  SlotFinder g(9);
+  g.feed(l, strlen(l)); g.finish();
+  TEST_ASSERT_EQUAL(0, g.position());                // not found
+  SlotFinder h("03-B.bin");
+  h.feed(l, strlen(l)); h.finish();
+  TEST_ASSERT_EQUAL(2, h.position());
+  std::string longName = "04-" + std::string(70, 'x') + ".bin\n04-Short.bin\n";
+  SlotFinder k(4);
+  k.feed(longName.data(), longName.size()); k.finish();
+  TEST_ASSERT_EQUAL(1, k.position());                // a line too long for a clip name is not counted
+}
+
+// A second read (#HLFT after a gap) starts again from the first name.
+void test_slot_restart_forgets_the_first_read() {
+  SlotFinder f(7);
+  f.feed("01-A.bin\n02-B.bin\n", 18); f.finish();
+  TEST_ASSERT_FALSE(f.found());
+  f.restart();
+  f.feed("01-A.bin\n02-B.bin\n07-C.bin\n", 27); f.finish();
+  TEST_ASSERT_TRUE(f.found());
+  TEST_ASSERT_EQUAL_STRING("07-C.bin", f.name());
+  TEST_ASSERT_EQUAL(3, f.position());
+}
+
+// #HLFG<n> (0.9.23): the nth clip name of the streamed listing, no names kept.
+static void feedAll(IndexFinder& f, const std::string& l, size_t piece) {
+  for (size_t i = 0; i < l.size(); i += piece) f.feed(l.data() + i, std::min(piece, l.size() - i));
+  f.finish();
+}
+
+void test_index_finder_takes_the_nth_clip_name() {
+  const std::string l = "mculog:list\r\n\r\n02-Name.bin\r\nDCIM recv file list\r\n03-Name.bin\r\n04 x.bin\r\n05-Name.bin";
+  IndexFinder f(3);
+  feedAll(f, l, 5);
+  TEST_ASSERT_TRUE(f.found());
+  TEST_ASSERT_EQUAL_STRING("05-Name.bin", f.name());   // the last line, without a newline (finish)
+  TEST_ASSERT_EQUAL(3, f.count());
+  IndexFinder g(4);
+  feedAll(g, l, 64);
+  TEST_ASSERT_FALSE(g.found());
+  TEST_ASSERT_EQUAL(3, g.count());
+  TEST_ASSERT_EQUAL_STRING("", g.name());
+}
+
+// Past the old 32-name catalog, and past what fits 1 KB: up to the parser's 999.
+void test_index_finder_reaches_any_n() {
+  std::string l;
+  for (int i = 0; i < 999; i++) {
+    char n[40];
+    snprintf(n, sizeof(n), "%02d-LongerClipName%03d.bin\n", i % 100, i);
+    l += n;
+  }
+  TEST_ASSERT_TRUE(l.size() > 20000);
+  IndexFinder f(999);
+  feedAll(f, l, 128);
+  TEST_ASSERT_TRUE(f.found());
+  TEST_ASSERT_EQUAL_STRING("98-LongerClipName998.bin", f.name());
+  TEST_ASSERT_EQUAL(999, f.count());
+  IndexFinder g(33);
+  feedAll(g, l, 7);
+  TEST_ASSERT_EQUAL_STRING("32-LongerClipName032.bin", g.name());
+}
+
+// The catalog refresh (0.9.23): the count, the playing clip's position, and
+// each name handed on in order (#HLFD's line).
+static void collectName(void* ctx, const char* name) { static_cast<std::string*>(ctx)->append(name).append(","); }
+
+void test_index_finder_counts_finds_position_and_hands_names_on() {
+  std::string seen;
+  IndexFinder f(0, "04-Name.bin", &collectName, &seen);
+  feedAll(f, "02-Name.bin\nbad^.bin\n03-Name.bin\n04-Name.bin\n04-Name.bin.old\n05-Name.bin\n", 3);
+  TEST_ASSERT_FALSE(f.found());                       // nth 0: no name taken
+  TEST_ASSERT_EQUAL(4, f.count());
+  TEST_ASSERT_EQUAL(3, f.position());
+  TEST_ASSERT_EQUAL_STRING("02-Name.bin,03-Name.bin,04-Name.bin,05-Name.bin,", seen.c_str());
+  IndexFinder g(0, "09-Gone.bin");
+  feedAll(g, "02-Name.bin\n", 64);
+  TEST_ASSERT_EQUAL(0, g.position());
+  IndexFinder h(0, nullptr);
+  feedAll(h, "", 64);
+  TEST_ASSERT_EQUAL(0, h.count());
+  TEST_ASSERT_EQUAL(0, h.position());
+}
+
+// A line longer than a clip name may be is skipped whole, never cut short.
+void test_index_finder_skips_a_line_longer_than_a_clip_name() {
+  std::string l = "04-" + std::string(70, 'x') + ".bin\n04-Short.bin\n";
+  IndexFinder f(1);
+  feedAll(f, l, 9);
+  TEST_ASSERT_EQUAL_STRING("04-Short.bin", f.name());
+  TEST_ASSERT_EQUAL(1, f.count());
+  std::string exact = std::string(59, 'a') + ".bin\n";   // 63 characters: a clip name
+  IndexFinder g(1);
+  feedAll(g, exact, 10);
+  TEST_ASSERT_EQUAL(63, (int)strlen(g.name()));
+}
+
+void test_index_finder_restart_counts_again() {
+  IndexFinder f(3);
+  feedAll(f, "01-A.bin\n02-B.bin\n", 64);
+  TEST_ASSERT_FALSE(f.found());
+  f.restart();
+  feedAll(f, "01-A.bin\n02-B.bin\n03-C.bin\n", 64);
+  TEST_ASSERT_TRUE(f.found());
+  TEST_ASSERT_EQUAL_STRING("03-C.bin", f.name());
+  TEST_ASSERT_EQUAL(3, f.count());
+}
+
 // 0.9.8 review: only a raw line that can change the MCU's settings or clip
 // makes the UNPROMPTED guard forget its baseline; queries keep it.
 // 0.9.8 restore: the same streamed listing scan, for one exact name.
@@ -424,6 +540,13 @@ int main(int, char**) {
   RUN_TEST(test_slot_needs_exactly_two_digits);
   RUN_TEST(test_slot_split_reads_cr_and_last_line);
   RUN_TEST(test_slot_skips_names_unsafe_to_send);
+  RUN_TEST(test_slot_position_counts_clip_names_only);
+  RUN_TEST(test_slot_restart_forgets_the_first_read);
+  RUN_TEST(test_index_finder_takes_the_nth_clip_name);
+  RUN_TEST(test_index_finder_reaches_any_n);
+  RUN_TEST(test_index_finder_counts_finds_position_and_hands_names_on);
+  RUN_TEST(test_index_finder_skips_a_line_longer_than_a_clip_name);
+  RUN_TEST(test_index_finder_restart_counts_again);
   RUN_TEST(test_mcu_log_keeps_mculog_lines);
   RUN_TEST(test_mcu_log_line_split_across_reads);
   RUN_TEST(test_mcu_log_drops_replies_and_noise);
