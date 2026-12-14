@@ -808,7 +808,8 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       // #HLFC and the end of a clip lease (READY's refresh comes right after an
       // answer): get_playinfo first, unless the MCU has answered since our
       // last "s". It answers only once it has printed any listing before (an
-      // upload's, a clip list's, a raw "s"), so the read then begins at the
+      // upload's, a clip list's, a raw "s"; untried on a fan, docs/
+      // HOW_IT_WORKS.md section 3), so the read then begins at the
       // card's first clip, as READY's does, and finds the playing clip's
       // place. Here, not in refreshCatalog: its 1 KB reply then is not on the
       // stack under the refresh's line and finder. Asked twice if need be

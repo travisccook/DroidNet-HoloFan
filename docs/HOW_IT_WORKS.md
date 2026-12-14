@@ -105,20 +105,27 @@ link's 230400 baud (how fast the MCU lists a large card is not measured).
 The catalog refresh still waits that 1 s of quiet after a listing over 1 KB,
 and #HLFT / #HLFG wait for it before they read the listing a second time.
 A read ends at a quiet window (350 ms, the second read's 1 s), and a pause
-inside the listing would end it early: the rest of that listing then comes
-first in the next read, which counts places from a clip further down. So a
-place (#HLFG's nth, idx=, the refresh's count) counts only from a read that
-begins at the card's first clip: one that starts after the MCU has answered
-get_playinfo or get_setting with nothing from it since (it answers a line
-only once it has printed what came before), or whose first clip name is
-the one such a read began with. #HLFG reads again when it is not, and gives
-badindex rather than another clip; #HLFT plays the clip it found with
-idx=0; the refresh keeps the count and line it had (err=timeout); #HLFC
-and the refresh at the end of an upload ask get_playinfo first. A listing
-read that follows another with no answer between waits for 1 s of quiet
-first. Counting stops where a read's first clip name comes again: that is
-the next listing (a card's clip names are unique). (0.9.23: host-tested; not yet tried on a fan; whether the MCU ever
-pauses inside its listing is untried.)
+inside the listing (even inside a line) would end it early: the rest of
+that listing then comes first in the next read, which counts places from a
+clip further down. So a place (#HLFG's nth, idx=, the refresh's count)
+counts only from a read that begins at the card's first clip: one that
+starts after the MCU has answered get_playinfo or get_setting with nothing
+from it since (taken to mean that it has printed what came before: the MCU
+answering a line only then is untried), or whose first clip name is the one
+such a read began with. After a first read that started so and ended at a
+line end before any clip, the second read counts if the wait before it
+read no clip name and ended at a line end; a clip name that wait read is
+the card's first, and the second read counts only if it begins with it.
+#HLFG reads again when the first read does not count, and gives badindex
+rather than another clip when neither does; #HLFT then plays the clip it
+found with idx=0; the refresh keeps the count and line it had
+(err=timeout); #HLFC and the refresh at the end of an upload ask
+get_playinfo first, twice if the first gets no answer. A listing read that
+follows another with no answer between waits for 1 s of quiet first, and
+sends no "s" to an MCU still printing after 3 s. Counting stops where a
+read's first clip name comes again: that is the next listing (a card's clip
+names are unique). (0.9.23: host-tested; not yet tried on a fan; whether
+the MCU ever pauses inside its listing is untried.)
 Maintenance mode still reads the listing into 4 KB: GET /api/clips,
 DELETE's lookup and the uploads' exists check see about 100 names
 (docs/MAINTENANCE_API.md), and the console's raw "mcu s" (and #HLFX s)
@@ -394,9 +401,14 @@ three copies of a 32-name catalog, only the clip count, one clip's name and
 place, the card's first clip name (the listing check above), and #HLFD's
 188-byte line (kept twice: by the controller and for the mesh task).
 .dram0.data, IRAM and the .noinit records did not move. Its image is
-847,536 bytes. The catalog refresh no longer puts a 1 KB reply buffer on
+847,936 bytes. The catalog refresh no longer puts a 1 KB reply buffer on
 the MCU task's stack (its frame is 448 bytes instead of 1,136, by the
 compiler's stack-usage report); the PlayInfo read and the settings read,
 each with a 1 KB buffer (frames of 1,344 and 1,184 bytes), are still the
 largest. #HLFC's get_playinfo runs under the command's frame (352 bytes),
-about as deep as the PlayInfo read of the restore after a clip lease.
+about as deep as the PlayInfo read of the restore after a clip lease. The
+wait before #HLFT's and #HLFG's second read keeps a clip name finder on
+the stack (a frame of 272 bytes instead of 32), and the UART's read-only
+wait now hands what it reads on in pieces (its frames together 256 bytes
+instead of 224). The second read then goes about 1 KB deep from the
+command's frame down, the PlayInfo read under the command about 1.8 KB.

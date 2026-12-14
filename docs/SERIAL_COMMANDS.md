@@ -94,31 +94,39 @@ Playback (silent):
                     link's 230400 baud, but how fast the MCU lists a large
                     card is not measured.
                     A read ends at 350 ms (the second at 1 s) of quiet,
-                    which may be a pause inside the listing; the rest of it
-                    then comes first in the next read, which would count
-                    places from a clip further down. So a place (#HLFG's
-                    nth, idx=) counts only from a read that begins at the
-                    card's first clip: one that starts after the MCU has
-                    answered get_playinfo or get_setting (it answers only
-                    once it has printed what came before), or whose first
-                    clip is the one such a read began with. When neither
-                    read of #HLFG does, nothing plays (badindex); #HLFT
-                    plays the clip it found by its slot, as up to 0.9.22,
-                    with idx=0. A pause of up to about 1.35 s is let finish
-                    before the second read; after a longer one the second
-                    read too begins with the rest, and #HLFG gives badindex
+                    which may be a pause inside the listing, even inside a
+                    line; the rest of it then comes first in the next read,
+                    which would count places from a clip further down. So
+                    a place (#HLFG's nth, idx=) counts only from a read
+                    that begins at the card's first clip: one that starts
+                    after the MCU has answered get_playinfo or get_setting
+                    (taken to mean that it has printed what came before:
+                    untried), or whose first clip is the one such a read
+                    began with. After a first read that started so and
+                    ended at a line end before any clip, the second read
+                    counts if the wait before it read no clip name and
+                    ended at a line end; a clip name that wait read is the
+                    card's first, and the second read counts only if it
+                    begins with it. When neither read counts, #HLFG plays
+                    nothing (badindex) and #HLFT plays the clip it found by
+                    its slot, as up to 0.9.22, with idx=0. A pause of up to
+                    about 1.35 s is let finish before the second read;
+                    after a longer one, or a second pause, the second read
+                    too may begin with the rest, and #HLFG gives badindex
                     rather than another clip.
                     A listing read right after another one of the fan's,
                     with no answer from the MCU between (#HLFC then #HLFG
                     in one go, a command queued behind the refresh at READY
                     or at the end of an upload), first waits for 1 s of
-                    quiet (at most 3 s); after the PlayInfo poll it goes at
-                    once. A clip the first read finds plays at once, as in
-                    0.9.22, even if that read ended at a pause: an MCU
-                    still printing may then drop the "t" (nothing plays,
-                    err=none). (HoloFan 0.9.23, host-tested; not yet tried
-                    on a fan; whether the MCU ever pauses inside its
-                    listing is untried)
+                    quiet (at most 3 s: an MCU still printing then gets no
+                    "s", err=timeout, and the next command waits again);
+                    after the PlayInfo poll it goes at once. A clip found
+                    by a first read that begins at the card's first clip
+                    plays at once, as in 0.9.22, even if that read ended at
+                    a pause: an MCU still printing may then drop the "t"
+                    (nothing plays, err=none). (HoloFan 0.9.23,
+                    host-tested; not yet tried on a fan; whether the MCU
+                    ever pauses inside its listing is untried)
     #HLFP           pause
     #HLFN / #HLFR   next / previous
     #HLFB<1-3>      brightness
@@ -193,12 +201,15 @@ Queries (reply, from the fan's cached state; never waits on the MCU):
              still comes, and the next listing read would count it from
              1: it waits for 1 s of quiet first, and the place check
              under #HLFG refuses what it still counts wrong. #HLFC and
-             the refresh at the end of an upload ask get_playinfo first
-             (unless the MCU has answered since the fan's last listing
-             read), so their read begins at the card's first clip; one
-             whose read does not (the MCU did not answer, and the rest of
-             an earlier listing came first) keeps n= and the names from
-             before, #HLFS err=timeout
+             the refresh at the end of an upload ask get_playinfo first,
+             and once more if it gets no answer (unless the MCU has
+             answered since the fan's last listing read), so their read
+             begins at the card's first clip (if the MCU answers only
+             once it has printed what came before: untried); one whose
+             read does not (the MCU answered neither, and the rest of an
+             earlier listing came first), or that sends no "s" because
+             the MCU is still printing 3 s on, keeps n= and the names
+             from before, #HLFS err=timeout
 
 Diagnostics (bench):
 

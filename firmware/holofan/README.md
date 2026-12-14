@@ -174,8 +174,9 @@ the code is meant to do, not a result. Start with ./build.sh.
 #HLFD's n= is the card's count, idx= is the place a listing read found,
 #HLFT / #HLFG let the first listing finish and read it once more before
 noslot / badindex, and a place counts only from a read that begins at the
-card's first clip) has passed the native tests and builds with ESP-IDF. It
-has not run on a fan.
+card's first clip, which rests on the MCU answering a query only once it
+has printed a listing before it: untried) has passed the native tests and
+builds with ESP-IDF. It has not run on a fan.
 The EXPECT column is what the code is meant to do, not a result. A card with
 more than 32 clips (a listing over 1 KB) shows the most.
 
@@ -207,7 +208,12 @@ more than 32 clips (a listing over 1 KB) shows the most.
           #HLFG<n> for a clip past the 32nd; the    idx=<n>; or nothing plays and
           same right after an upload ends (its      err=badindex. Never another clip.
           refresh); then #HLFC and at once          #HLFT: its clip plays, idx= its
-          #HLFT<NN> of a clip past the 32nd         place or 0, never another number
+          #HLFT<NN> of a clip past the 32nd         place or 0, never another number.
+          This also tries what the check rests      Another clip or number: the MCU may
+          on (untried): the MCU answers             answer get_playinfo mid-listing.
+          get_playinfo only once it has printed     A pause shows as #HLFD n= short of
+          a listing. A listing that never pauses    the card's count after #HLFC
+          shows nothing of it.
 
 ## 0.9.22: not yet tried on a fan
 
