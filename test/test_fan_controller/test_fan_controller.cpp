@@ -50,8 +50,13 @@ class FakeMcu : public McuLink {
   bool drainSend(const char* line) override { return send(line); }   // recorded as send() records it
   uint32_t rx = 0;                                                    // what rxCount() reports
   uint32_t rxCount() const override { return rx; }
-  int transact(const char* line, const char* needle, uint32_t, char* reply, size_t size) override {
+  int transact(const char* line, const char* needle, uint32_t timeoutMs, char* reply, size_t size) override {
     lines.push_back(line);
+    if (!listRest.empty() && restWait > timeoutMs) {   // still paused: no answer in time (the line is lost)
+      restWait -= timeoutMs;
+      if (size) reply[0] = '\0';
+      return 0;
+    }
     std::string r = listRest;                        // a cut listing's rest comes first (streamChunks)
     listRest.clear();
     if (alive) {
@@ -75,10 +80,24 @@ class FakeMcu : public McuLink {
   // transact or collect) gets it first; with dropBusyS the MCU, still
   // printing it, drops the next "s". Without streamChunks: McuLink's default
   // (1 KB collected, the rest settled), as before.
+  // listGapMs is how long the pause lasts, and the MCU pauses there in every
+  // listing. A cut read waited quietMs of it; restWait is what is left. A
+  // read-only wait shorter than that ends on its quiet window with the rest
+  // still to come (restWait shrinks by it); a longer one reads the rest. A
+  // read (transact, transactChunks) that gives up (timeoutMs) before the
+  // pause ends gets nothing, and its line is lost to the busy MCU.
   bool streamChunks = false;
   size_t listGapAt = 0;
   uint32_t listGapMs = 0;
   std::string listRest;               // what the MCU still has to print of the last listing
+  uint32_t restWait = 0;              // ms of its pause still to run before it comes
+  // ms pass with nothing sent or read: a rest whose pause ends meanwhile is
+  // printed into the UART's buffer, and the next line's drain() drops it.
+  void idle(uint32_t ms) {
+    if (listRest.empty()) return;
+    if (restWait <= ms) listRest.clear();
+    else restWait -= ms;
+  }
   bool dropBusyS = false;
   // With a clock (the tests' g_clock): each listing read takes listReadMs of
   // it, and with stillPrinting each read-only settle runs to its cap (an MCU
@@ -92,14 +111,20 @@ class FakeMcu : public McuLink {
     chunkQuiet.push_back(quietMs);
     if (!streamChunks) return McuLink::transactChunks(line, timeoutMs, feed, ctx, quietMs);
     lines.push_back(line);
-    std::string r = listRest;                        // the last listing's rest comes first
     const bool busy = !listRest.empty();
+    if (busy && restWait > timeoutMs) {              // still paused when this read gives up
+      restWait -= timeoutMs;
+      if (clock) *clock += listReadMs;
+      return 0;
+    }
+    std::string r = listRest;                        // the last listing's rest comes first
     listRest.clear();
     std::string fresh;
     if (alive && strcmp(line, "s\n") == 0 && !(busy && dropBusyS)) fresh = list;
     if (listGapAt > 0 && listGapAt < fresh.size() && quietMs <= listGapMs) {
       listRest = fresh.substr(listGapAt);
       fresh.resize(listGapAt);
+      restWait = listGapMs - quietMs;
     }
     r += fresh;
     if (clock) *clock += listReadMs;
@@ -114,7 +139,10 @@ class FakeMcu : public McuLink {
   std::vector<uint32_t> settleQuiet;   // and its quietMs
   int collect(char* buf, size_t, uint32_t quietMs, uint32_t maxMs) override {
     if (!buf) { settles.push_back(lines.size()); settleQuiet.push_back(quietMs); }
-    listRest.clear();                                // read by this wait
+    if (!listRest.empty()) {
+      if (restWait < quietMs) listRest.clear();      // the rest comes inside this wait, which reads it
+      else restWait -= quietMs;                      // quiet for the whole window: it still comes later
+    }
     if (clock && stillPrinting && !buf) *clock += maxMs;
     return 0;
   }
@@ -155,6 +183,27 @@ void tearDown() {
 }
 
 static void run(CmdType t, int p = 0, uint32_t now = 1000) { fan->execute(Cmd(t, p), now); }
+
+// Review 2026-12 (second): every "t" sent from line `from` on, joined.
+static std::string playsSince(size_t from) {
+  std::string out;
+  for (size_t i = from; i < mcu->lines.size(); i++)
+    if (mcu->lines[i].rfind("t ", 0) == 0) out += mcu->lines[i];
+  return out;
+}
+
+// idx= once `name` plays: PlayInfo polls from `at` on, one POLL_MS apart
+// (time in which a paused MCU goes on printing), until one is answered.
+static int idxWhilePlaying(const char* name, uint32_t at) {
+  mcu->playinfo = std::string("PlayInfo \"") + name + "\" playing 1 24\n";
+  const uint32_t parsed = fan->playParsed();
+  for (int i = 0; i < 3 && fan->playParsed() == parsed; i++) {
+    if (i) mcu->idle(POLL_MS);
+    fan->poll(at + (uint32_t)i * POLL_MS);
+  }
+  TEST_ASSERT_TRUE_MESSAGE(fan->playParsed() > parsed, "no PlayInfo answered");
+  return fan->status().fileIndex;
+}
 
 void test_begin_ready_loads_settings_catalog_and_play() {
   mcu->applyVolume = true;
@@ -313,10 +362,21 @@ void test_play_index_out_of_range() {
 
 // #HLFG<n> (0.9.23): the nth name of the card as it is now, read each time
 // (no names kept): a card that changed behind the fan's back plays right.
+// Review 2026-12 (second): right after a listing of ours, with no answer from
+// the MCU since, a read whose first clip is not the one the last clean read
+// began with is not trusted (it may begin with the rest of that listing):
+// badindex. After the next PlayInfo poll the read starts clean and plays.
+// (On a fan the card changes only in a clip lease, whose refresh asks
+// get_playinfo first, or with the power off.)
 void test_play_index_reads_the_listing_each_time() {
   fan->begin(0);
   mcu->list = "10-A.bin\n11-B.bin\n12-C.bin\n";
+  size_t n = mcu->lines.size();
   run(CmdType::PLAY_INDEX, 2);
+  TEST_ASSERT_EQUAL_STRING("", playsSince(n).c_str());
+  TEST_ASSERT_EQUAL_STRING("badindex", fan->status().err);
+  fan->poll(POLL_MS);
+  run(CmdType::PLAY_INDEX, 2, POLL_MS);
   TEST_ASSERT_EQUAL_STRING("t 11-B.bin\n", mcu->last().c_str());
   TEST_ASSERT_EQUAL(4, fan->clipCount());            // the count is the last refresh's
 }
@@ -1273,6 +1333,268 @@ void test_slow_listing_reads_do_not_make_an_asked_clip_unprompted() {
   TEST_ASSERT_TRUE(fan->takeUnprompted(out, sizeof(out)));
 }
 
+// Review 2026-12 (second): the MCU pauses in every listing before begin(),
+// so READY's own refresh ends at the pause (350 ms of quiet) with the rest of
+// the listing still to come, and nothing settles after it (it read under
+// 1 KB). The next listing read got that rest first and counted from it:
+// #HLFG71 played the 41st clip, #HLFT70 showed idx=21.
+static void pausedFromTheStart(uint32_t pauseMs) {
+  mcu->streamChunks = true;
+  mcu->list = longListing(80);                       // 80 x 20 = 1600 bytes
+  mcu->listGapAt = 50 * 20;
+  mcu->listGapMs = pauseMs;
+  fan->begin(0);
+}
+
+void test_play_index_after_ready_refresh_cut_by_a_pause() {
+  pausedFromTheStart(600);
+  TEST_ASSERT_EQUAL(50, fan->clipCount());           // READY's count ends at the pause (#HLFD says so)
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 71);
+  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", playsSince(n).c_str());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+  TEST_ASSERT_EQUAL(71, idxWhilePlaying("70-LongClipName.bin", POLL_MS));
+}
+
+void test_play_slot_after_ready_refresh_cut_by_a_pause() {
+  pausedFromTheStart(600);
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_SLOT, 70);
+  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", playsSince(n).c_str());
+  TEST_ASSERT_EQUAL(71, idxWhilePlaying("70-LongClipName.bin", POLL_MS));
+}
+
+// #HLFC then #HLFG at once (or a command queued behind the end of an upload's
+// refresh): the refresh ends at the pause, the #HLFG comes before any poll.
+void test_play_index_right_after_a_catalog_refresh_cut_by_a_pause() {
+  pausedListing();
+  run(CmdType::CATALOG_REFRESH);
+  TEST_ASSERT_EQUAL(50, fan->clipCount());
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 71);
+  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", playsSince(n).c_str());
+  TEST_ASSERT_EQUAL(71, idxWhilePlaying("70-LongClipName.bin", POLL_MS));
+}
+
+// A listing read of ours that ended on its quiet window, with no settle
+// after it, may have ended at a pause: the next listing read first lets the
+// MCU be quiet for LIST_QUIET_MS (at most LIST_MAX_MS), unless the MCU has
+// answered get_playinfo or get_setting since (it answers only once it has
+// printed what came before). READY's refresh itself gets no such wait.
+void test_a_listing_read_after_one_that_may_have_been_cut_settles_first() {
+  fan->begin(0);                                     // a short listing: nothing settles after it
+  size_t s = mcu->indexOf("s\n");
+  TEST_ASSERT_FALSE(mcu->settledAfter(s - 1));       // READY's refresh: no wait before its "s"
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 2);
+  TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[n].c_str());
+  TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->settleQuietAfter(n - 1));   // before that "s"
+  TEST_ASSERT_EQUAL_STRING("t 03-Name.bin\n", mcu->lines[n + 1].c_str());
+  run(CmdType::CATALOG_REFRESH);                     // the same before #HLFC's listing
+  n = mcu->lines.size();
+  run(CmdType::PLAY_SLOT, 4);
+  TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[n].c_str());
+  TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->settleQuietAfter(n - 1));
+  fan->poll(POLL_MS);                                // PlayInfo answered: nothing of a listing is owed
+  n = mcu->lines.size();
+  size_t st = mcu->settles.size();
+  run(CmdType::PLAY_SLOT, 5, POLL_MS);
+  TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[n].c_str());
+  TEST_ASSERT_EQUAL(st + 1, mcu->settles.size());   // only act()'s, after the "t"
+}
+
+// The hit path is unchanged: with nothing of a listing owed, #HLFG and #HLFT
+// read the listing once, with 350 ms of quiet as its end, and send "t" with
+// no wait before it.
+void test_a_clean_listing_is_read_once_with_no_wait() {
+  mcu->streamChunks = true;
+  mcu->list = longListing(80);
+  fan->begin(0);
+  fan->poll(POLL_MS);
+  size_t n = mcu->lines.size(), q = mcu->chunkQuiet.size(), st = mcu->settles.size();
+  run(CmdType::PLAY_INDEX, 71, POLL_MS);
+  TEST_ASSERT_EQUAL(n + 2, mcu->lines.size());
+  TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[n].c_str());
+  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", mcu->lines[n + 1].c_str());
+  TEST_ASSERT_EQUAL(q + 1, mcu->chunkQuiet.size());
+  TEST_ASSERT_EQUAL_UINT32(CHUNK_QUIET_MS, mcu->chunkQuiet[q]);
+  TEST_ASSERT_EQUAL(st + 1, mcu->settles.size());
+  TEST_ASSERT_TRUE(mcu->settledAfter(n + 1));
+  TEST_ASSERT_EQUAL(71, idxWhilePlaying("70-LongClipName.bin", 2 * POLL_MS));
+  n = mcu->lines.size();
+  q = mcu->chunkQuiet.size();
+  st = mcu->settles.size();
+  run(CmdType::PLAY_SLOT, 75, 2 * POLL_MS);
+  TEST_ASSERT_EQUAL(n + 2, mcu->lines.size());
+  TEST_ASSERT_EQUAL_STRING("t 75-LongClipName.bin\n", mcu->lines[n + 1].c_str());
+  TEST_ASSERT_EQUAL(q + 1, mcu->chunkQuiet.size());
+  TEST_ASSERT_EQUAL(st + 1, mcu->settles.size());
+  TEST_ASSERT_EQUAL(76, idxWhilePlaying("75-LongClipName.bin", 3 * POLL_MS));
+}
+
+// Another reader (a clip list's capture, a raw #HLFX s) left the rest of a
+// listing still to come after the fan's last PlayInfo poll. Nothing owed is
+// known, so no wait comes first: only the read's first clip name shows that
+// it began with that rest.
+static void leftoverFromAnotherReader() {
+  mcu->streamChunks = true;
+  mcu->list = longListing(80);
+  fan->begin(0);
+  fan->poll(POLL_MS);
+  mcu->listGapAt = 50 * 20;
+  mcu->listGapMs = 600;
+  mcu->listRest = mcu->list.substr(50 * 20);
+  mcu->restWait = 250;
+  mcu->rx += 1000;                                   // what that reader had from the MCU
+}
+
+// #HLFG: a read that does not begin at the listing's first clip is read
+// again (as one that lacks the clip), and the second read, which does, counts.
+void test_play_index_reads_again_when_a_read_begins_past_the_first_clip() {
+  leftoverFromAnotherReader();
+  size_t n = mcu->lines.size(), q = mcu->chunkQuiet.size();
+  run(CmdType::PLAY_INDEX, 71, POLL_MS);
+  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", playsSince(n).c_str());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+  TEST_ASSERT_FALSE(mcu->settledAfter(n - 1));       // no wait before the first read
+  TEST_ASSERT_EQUAL(q + 2, mcu->chunkQuiet.size());
+  TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->settleQuietAfter(n));
+  TEST_ASSERT_EQUAL(71, idxWhilePlaying("70-LongClipName.bin", 2 * POLL_MS));
+}
+
+// #HLFT found its clip in that rest (at the 21st place): it reads again for
+// the true place, and plays the clip the second read finds.
+void test_play_slot_reads_again_when_a_read_begins_past_the_first_clip() {
+  leftoverFromAnotherReader();
+  size_t n = mcu->lines.size(), q = mcu->chunkQuiet.size();
+  run(CmdType::PLAY_SLOT, 70, POLL_MS);
+  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", playsSince(n).c_str());
+  TEST_ASSERT_EQUAL(71, idxWhilePlaying("70-LongClipName.bin", 2 * POLL_MS));
+  TEST_ASSERT_EQUAL(q + 2, mcu->chunkQuiet.size());
+}
+
+// Finding 2: a pause of 1.5 s outlasts the 1 s wait before the second read
+// too, so both reads begin with the rest of the listing before. #HLFG then
+// plays nothing (badindex); #HLFT plays the clip it found by its slot, as
+// 0.9.22 did, with idx=0 (its place unknown). After a PlayInfo poll the MCU
+// owes nothing and a clip before the pause plays from one read.
+void test_play_index_when_both_reads_begin_past_the_first_clip() {
+  pausedFromTheStart(1500);
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 71);
+  TEST_ASSERT_EQUAL_STRING("", playsSince(n).c_str());
+  TEST_ASSERT_EQUAL_STRING("badindex", fan->status().err);
+  fan->poll(POLL_MS);
+  n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 40, POLL_MS);
+  TEST_ASSERT_EQUAL_STRING("t 39-LongClipName.bin\n", playsSince(n).c_str());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+}
+
+void test_play_slot_when_both_reads_begin_past_the_first_clip() {
+  pausedFromTheStart(1500);
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_SLOT, 70);
+  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", playsSince(n).c_str());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+  TEST_ASSERT_EQUAL(0, idxWhilePlaying("70-LongClipName.bin", POLL_MS));
+}
+
+// A pause longer than LIST_MAX_MS: a read that gives up before it ends gets
+// nothing (err=timeout), and the rest comes first in a later read. Whatever
+// the order, no clip but the one asked for plays, and idx= is its true
+// place or 0.
+void test_a_pause_over_3s_never_plays_a_wrong_clip() {
+  pausedFromTheStart(4000);
+  size_t n = mcu->lines.size();
+  for (int i = 0; i < 3; i++) {
+    run(CmdType::PLAY_INDEX, 71);
+    const std::string err = fan->status().err;
+    TEST_ASSERT_TRUE_MESSAGE(err == "badindex" || err == "timeout", err.c_str());
+  }
+  TEST_ASSERT_EQUAL_STRING("", playsSince(n).c_str());
+}
+
+void test_a_pause_over_3s_never_shows_a_wrong_idx() {
+  pausedFromTheStart(4000);
+  size_t n = mcu->lines.size();
+  for (int i = 0; i < 3 && playsSince(n).empty(); i++) run(CmdType::PLAY_SLOT, 70);
+  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", playsSince(n).c_str());
+  const int idx = idxWhilePlaying("70-LongClipName.bin", POLL_MS);
+  TEST_ASSERT_TRUE_MESSAGE(idx == 0 || idx == 71, std::to_string(idx).c_str());
+}
+
+// A listing the MCU pauses in before its first clip (opening the card's
+// folder, say). A read that started clean but ended there holds no clip
+// name: that says nothing of the card's first clip (READY's count is 0, as
+// #HLFD documents). The second read then begins at the first clip whatever
+// comes first in it, the rest of that listing or the next one, so it
+// counts, and its first clip is the one later reads are checked against.
+void test_a_pause_before_the_first_clip() {
+  mcu->streamChunks = true;
+  mcu->list = "DCIM recv file list\n" + longListing(80);
+  mcu->listGapAt = 20;                               // right after that first line
+  mcu->listGapMs = 600;
+  fan->begin(0);
+  TEST_ASSERT_EQUAL(0, fan->clipCount());
+  fan->poll(POLL_MS);
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 71, POLL_MS);
+  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", playsSince(n).c_str());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+  n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 2, POLL_MS);              // at once: checked against that first clip
+  TEST_ASSERT_EQUAL_STRING("t 01-LongClipName.bin\n", playsSince(n).c_str());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+}
+
+// #HLFC: a refresh that did not come right after an answer asks get_playinfo
+// first. Here the MCU, paused in another reader's listing, does not answer
+// it in time, and the refresh's read begins with that listing's rest: the
+// count and #HLFD's line from before stay, err=timeout, idx=0. Once the MCU
+// has answered, the next #HLFC reads the card again.
+void test_catalog_refresh_that_begins_past_the_first_clip_keeps_the_old() {
+  mcu->streamChunks = true;
+  fan->begin(0);
+  fan->poll(POLL_MS);
+  TEST_ASSERT_EQUAL(1, fan->status().fileIndex);
+  mcu->listRest = "51-Rest.bin\n52-Rest.bin\n";
+  mcu->restWait = 1000;
+  mcu->rx += 100;
+  size_t n = mcu->lines.size();
+  run(CmdType::CATALOG_REFRESH, 0, POLL_MS);
+  TEST_ASSERT_EQUAL(4, fan->clipCount());
+  char out[holofan::REPLY_MAX + 1];
+  fan->catalogLine().format(out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING_LEN("#HL:FANDCIM n=4 1=02-Name.bin", out, 29);
+  TEST_ASSERT_EQUAL_STRING("timeout", fan->status().err);
+  TEST_ASSERT_EQUAL(0, fan->status().fileIndex);
+  TEST_ASSERT_EQUAL_STRING("get_playinfo\n", mcu->lines[n].c_str());   // asked first
+  fan->poll(2 * POLL_MS);
+  run(CmdType::CATALOG_REFRESH, 0, 2 * POLL_MS);
+  TEST_ASSERT_EQUAL(4, fan->clipCount());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+  TEST_ASSERT_EQUAL(1, fan->status().fileIndex);
+}
+
+// A clip lease (upload, delete) may change the card's first clip: the
+// refresh after it asks get_playinfo first, and with that answered its read
+// begins at the new first clip, which the next reads are checked against.
+void test_refresh_after_a_lease_takes_the_card_new_first_clip() {
+  fan->begin(0);
+  fan->beginLease();
+  mcu->list = "01-New.bin\n02-Name.bin\n03-Name.bin\n04-Name.bin\n05-Name.bin\n";
+  fan->endLease(true);
+  size_t n = mcu->lines.size();
+  run(CmdType::CATALOG_REFRESH);                     // the one queued at the lease's end
+  TEST_ASSERT_EQUAL_STRING("get_playinfo\n", mcu->lines[n].c_str());
+  TEST_ASSERT_EQUAL(5, fan->clipCount());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+  run(CmdType::PLAY_INDEX, 1);                       // at once, before any poll
+  TEST_ASSERT_EQUAL_STRING("t 01-New.bin\n", mcu->last().c_str());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+}
+
 void test_play_slot_reaches_past_the_catalog() {
   std::string big;
   for (int i = 0; i < 40; i++) {
@@ -1695,6 +2017,20 @@ int main(int, char**) {
   RUN_TEST(test_play_index_after_a_pause_when_a_busy_mcu_drops_s);
   RUN_TEST(test_no_second_listing_while_the_mcu_still_prints);
   RUN_TEST(test_slow_listing_reads_do_not_make_an_asked_clip_unprompted);
+  RUN_TEST(test_play_index_after_ready_refresh_cut_by_a_pause);
+  RUN_TEST(test_play_slot_after_ready_refresh_cut_by_a_pause);
+  RUN_TEST(test_play_index_right_after_a_catalog_refresh_cut_by_a_pause);
+  RUN_TEST(test_a_listing_read_after_one_that_may_have_been_cut_settles_first);
+  RUN_TEST(test_a_clean_listing_is_read_once_with_no_wait);
+  RUN_TEST(test_play_index_reads_again_when_a_read_begins_past_the_first_clip);
+  RUN_TEST(test_play_slot_reads_again_when_a_read_begins_past_the_first_clip);
+  RUN_TEST(test_play_index_when_both_reads_begin_past_the_first_clip);
+  RUN_TEST(test_play_slot_when_both_reads_begin_past_the_first_clip);
+  RUN_TEST(test_a_pause_over_3s_never_plays_a_wrong_clip);
+  RUN_TEST(test_a_pause_over_3s_never_shows_a_wrong_idx);
+  RUN_TEST(test_a_pause_before_the_first_clip);
+  RUN_TEST(test_catalog_refresh_that_begins_past_the_first_clip_keeps_the_old);
+  RUN_TEST(test_refresh_after_a_lease_takes_the_card_new_first_clip);
   RUN_TEST(test_play_slot_needs_the_mcu);
   RUN_TEST(test_catalog_longer_than_the_reply_buffer_is_drained_first);
   RUN_TEST(test_catalog_that_fits_is_not_settled);

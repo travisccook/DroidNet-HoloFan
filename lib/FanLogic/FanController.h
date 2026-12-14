@@ -68,8 +68,11 @@ class McuLink {
   // in pieces as it arrives, so a reply of any length needs no buffer (the
   // full "s" listing for #HLFT). The reply ends after quietMs without a
   // byte (0.9.22: a listing read may pass LIST_QUIET_MS, as an "s" reply may
-  // continue after a gap). It returns with the MCU quiet (or after its own
-  // bounded wait for that), so the caller may send the next line.
+  // continue after a gap). A reply still arriving at timeoutMs is read on
+  // until quietMs of quiet (at most LIST_MAX_MS more). That quiet may be a
+  // pause inside the listing, not its end: the rest of it may still come and
+  // be read first by the next line's reply (FanController::listing and
+  // trustRead deal with that for its own listing reads).
   // The default collects into 1 KB first (with transact()'s own quiet time)
   // and drops the rest of a longer reply (settleIfCut).
   virtual int transactChunks(const char* line, uint32_t timeoutMs, void (*feed)(void* ctx, const char* b, size_t n),
@@ -266,15 +269,39 @@ class FanController {
   void restoreClip();
   int clipOnCard(const char* name);    // 1 yes, 0 no, -1 the listing failed
   void reportLease(const char* text);
+  // The catalog refresh (READY, #HLFC, the end of a clip lease): the count,
+  // #HLFD's line and the playing clip's place, from one listing read; kept
+  // as they were when the read got no answer or did not begin at the card's
+  // first clip (err=timeout).
   void refreshCatalog();
-  // One streamed "s" listing into feed (McuLink::transactChunks); the bytes
-  // read, or -1 if the line could not be built.
-  int listing(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, uint32_t quietMs = CHUNK_QUIET_MS);
+  // One streamed "s" listing into feed (McuLink::transactChunks), with
+  // CHUNK_QUIET_MS as its end; first, if an earlier listing read may have
+  // ended at a pause (listOwed_), the wait listingAgain makes. *clean (if
+  // given): the read starts clean (startsClean()). The bytes read, or -1 if
+  // the line could not be built.
+  int listing(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, bool* clean = nullptr);
   // 0.9.23: #HLFT's and #HLFG's second read, after a first that lacked the
-  // clip: the first listing is let finish, then one more with LIST_QUIET_MS.
-  // The bytes read; -1 when no "s" went out (the MCU still printing when
-  // the wait ran out, or the line could not be built).
+  // clip or did not begin at the listing's first clip: the first listing is
+  // let finish, then one more with LIST_QUIET_MS. The bytes read; -1 when no
+  // "s" went out (the MCU still printing when the wait ran out, or the line
+  // could not be built).
   int listingAgain(void (*feed)(void* ctx, const char* b, size_t n), void* ctx);
+  // The "s" and its read for both, and what follows from it: until the MCU
+  // answers a query, the listing may still be printing (listOwed_).
+  int sendListing(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, uint32_t quietMs, bool* clean);
+  // 0.9.23: the MCU answered get_setting or get_playinfo (it answers a line
+  // only once it has printed what came before it): no listing is still owed.
+  void noteAnswered();
+  // 0.9.23: the MCU has answered since the last "s" of ours, nothing has come
+  // from it since (no one else's listing in between) and no clip lease came
+  // between: a listing read now begins at the listing's first line.
+  bool startsClean() const { return answeredSinceList_ && link_.rxCount() == answeredRx_; }
+  // 0.9.23: may the places a listing read counted (#HLFG's nth, idx=, the
+  // refresh's count) be used? Only if the read began at the listing's first
+  // clip: it started clean (its first clip name then becomes firstName_), or
+  // its first clip name is firstName_. A read that began with the rest of an
+  // earlier listing begins at a clip further down.
+  bool trustRead(const char* first, bool clean);
   // 0.9.23: a listing read found `name` at 1-based position `pos` (0: not
   // listed). idx= shows it while that clip plays (updateIndex).
   void learnPosition(const char* name, int pos);
@@ -342,6 +369,12 @@ class FanController {
   bool     bleDue_ = false;            // a settings read found the switch due while POLL_BLE was left out
   uint32_t playParsed_ = 0;
   uint32_t playAskedAt_ = 0;
+  // 0.9.23, the listing reads' check (all start at zero, as 0.9.22's)
+  bool     answeredSinceList_ = false; // the MCU answered a query since our last "s" ...
+  uint32_t answeredRx_ = 0;            // ... at this rxCount()
+  bool     listOwed_ = false;          // an "s" of ours may still be printing: wait before the next
+  bool     firstKnown_ = false;        // firstName_ is the card listing's first clip name ...
+  char     firstName_[holofan::CLIP_NAME_MAX + 1] = {0};   // ... ("" a card without clips)
 };
 
 }  // namespace fanlogic

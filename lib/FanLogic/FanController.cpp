@@ -79,6 +79,7 @@ bool FanController::querySettings(char* diff, size_t diffSize) {
   st_.volume = s.volume;
   st_.loopAll = s.loopAll;
   answered_ = true;
+  noteAnswered();
   return true;
 }
 
@@ -114,6 +115,10 @@ bool FanController::switchBle() {
 }
 
 void FanController::beginLease() {
+  // 0.9.23: the lease talks to the MCU itself (and may list the card): what
+  // it may still be printing afterwards is not known here.
+  answeredSinceList_ = false;
+  listOwed_ = true;
   if (restoreArmed_ || clipPending_) { freshSnapshot_ = false; return; }   // keep the pending snapshot
   pre_ = PreLease();
   pre_.valid = st_.state == FanState::READY;
@@ -128,6 +133,7 @@ void FanController::beginLease() {
 
 void FanController::endLease(bool changed) {
   if (!changed) return;                          // nothing to put back (a pending restore stays)
+  firstKnown_ = false;                           // 0.9.23: the card's first clip may have changed
   if (freshSnapshot_) overridden_ = 0;           // else commands between the leases still win
   restoreArmed_ = pre_.valid;
   clipPending_ = false;
@@ -188,16 +194,56 @@ void FanController::restoreSettingsAfterLease() {
 
 int FanController::clipOnCard(const char* name) {
   SlotFinder f(name);
-  if (listing(&SlotFinder::feedThunk, &f) <= 0) return -1;
+  bool clean = false;
+  if (listing(&SlotFinder::feedThunk, &f, &clean) <= 0) return -1;
   f.finish();
-  if (f.found()) learnPosition(name, f.position());
+  const bool trusted = trustRead(f.first(), clean);
+  if (f.found()) learnPosition(name, trusted ? f.position() : 0);   // a found name is on the card either way
   return f.found() ? 1 : 0;
 }
 
-int FanController::listing(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, uint32_t quietMs) {
+void FanController::noteAnswered() {
+  answeredSinceList_ = true;
+  answeredRx_ = link_.rxCount();
+  listOwed_ = false;
+}
+
+int FanController::sendListing(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, uint32_t quietMs,
+                               bool* clean) {
   char line[MCU_LINE_MAX];
   if (buildLine("s", nullptr, 0, line, sizeof(line)) < 0) return -1;
-  return link_.transactChunks(line, LIST_TIMEOUT_MS, feed, ctx, quietMs);
+  if (clean) *clean = startsClean();
+  const int n = link_.transactChunks(line, LIST_TIMEOUT_MS, feed, ctx, quietMs);
+  // It ended at quietMs of quiet (or gave up): that may be a pause inside
+  // the listing, with the rest still to come.
+  answeredSinceList_ = false;
+  listOwed_ = true;
+  return n;
+}
+
+// 0.9.23 (review 2026-12, second): a listing read of ours that ended on its
+// quiet window may have ended at a pause, and nothing after it (an answer to
+// get_setting or get_playinfo, a settle) showed that the MCU was done. Sent
+// at once, the next "s" would reach an MCU about to print the rest. So the
+// MCU first gets listingAgain's wait. A first read with nothing owed (the
+// fan's PlayInfo poll came between) goes at once, as before.
+int FanController::listing(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, bool* clean) {
+  if (listOwed_) settle(LIST_QUIET_MS, LIST_MAX_MS);
+  return sendListing(feed, ctx, CHUNK_QUIET_MS, clean);
+}
+
+bool FanController::trustRead(const char* first, bool clean) {
+  if (clean) {
+    // A read without a clip name may have ended before the first clip (a
+    // pause): it says nothing of which clip that is.
+    if (first[0]) {
+      strncpy(firstName_, first, sizeof(firstName_) - 1);
+      firstName_[sizeof(firstName_) - 1] = '\0';
+      firstKnown_ = true;
+    }
+    return true;
+  }
+  return firstKnown_ && strcmp(first, firstName_) == 0;
 }
 
 // An "s" reply may go on after a pause longer than the first read's quiet
@@ -210,11 +256,15 @@ int FanController::listing(void (*feed)(void* ctx, const char* b, size_t n), voi
 // settleIfCut's wait (quiet for LIST_QUIET_MS, at most LIST_MAX_MS). If it
 // is still printing when that runs out, no "s" goes to it. Then the second
 // read, which ends at a list start's quiet window (as ListRunner::capture's).
+// The wait covers a pause of up to about 1.35 s (the first read's 350 ms
+// and its 1 s). After a longer one the second read too begins with the
+// rest; trustRead then refuses its places (the callers' second check).
 int FanController::listingAgain(void (*feed)(void* ctx, const char* b, size_t n), void* ctx) {
   const uint32_t t0 = timeNow();
   settle(LIST_QUIET_MS, LIST_MAX_MS);
-  if (timeNow() - t0 >= LIST_MAX_MS) return -1;
-  return listing(feed, ctx, LIST_QUIET_MS);
+  if (timeNow() - t0 >= LIST_MAX_MS) return -1;  // still printing: the first read stays owed
+  listOwed_ = false;
+  return sendListing(feed, ctx, LIST_QUIET_MS, nullptr);
 }
 
 void FanController::learnPosition(const char* name, int pos) {
@@ -317,8 +367,12 @@ int FanController::readPlay(PlayInfo& p, bool settleIfSilent, uint32_t* askedAt)
   link_.transact(line, "PlayInfo ", PLAYINFO_TIMEOUT_MS, reply, sizeof(reply));
   bool alive = strstr(reply, "PlayInfo") != nullptr;   // proof of life even if it does not parse
   lastPlayParsed_ = false;
-  if (alive) answered_ = true;
-  else if (settleIfSilent) settle(QUERY_SETTLE_QUIET_MS, QUERY_SETTLE_MAX_MS);
+  if (alive) {
+    answered_ = true;
+    noteAnswered();
+  } else if (settleIfSilent) {
+    settle(QUERY_SETTLE_QUIET_MS, QUERY_SETTLE_MAX_MS);
+  }
   if (!parsePlayInfo(reply, p)) return alive ? 0 : -1;
   lastPlayParsed_ = true;
   playParsed_++;
@@ -375,20 +429,31 @@ void FanController::switchBleIfDue() {
 
 // 0.9.23: one streamed listing, kept as numbers: the card's clip count,
 // #HLFD's line (as many names as fit one mesh command) and the playing
-// clip's position. transactChunks reads the whole listing (on the fan it
-// keeps reading while the MCU is still printing), so no name is cut off.
+// clip's position. transactChunks reads the listing until 350 ms of quiet
+// (on the fan it keeps reading while the MCU is still printing); a pause
+// longer than that inside the listing ends the read there (#HLFD documents
+// it), and the next listing read of ours waits first (listOwed_).
 void FanController::refreshCatalog() {
   holofan::CatalogLine fresh;
   IndexFinder f(0, playing_[0] ? playing_ : nullptr, &holofan::CatalogLine::addThunk, &fresh);
-  const int n = listing(&IndexFinder::feedThunk, &f);
+  bool clean = false;
+  const int n = listing(&IndexFinder::feedThunk, &f, &clean);
   if (n <= 0) {
     setErr("timeout");                 // keep the old count and line
     return;
   }
   // 0.9.19's drain, kept: after a listing longer than the 1 KB this read
   // used to stop at, the MCU gets LIST_QUIET_MS of quiet before the next line.
-  settleIfCut(link_, n, REPLY_BUF);
+  if (settleIfCut(link_, n, REPLY_BUF)) listOwed_ = false;
   f.finish();
+  if (!trustRead(f.first(), clean)) {
+    // It began with the rest of an earlier listing (#HLFC's get_playinfo got
+    // no answer): its count, line and places are not the card's.
+    learnPosition(playing_, 0);
+    updateIndex();
+    setErr("timeout");                 // keep the old count and line
+    return;
+  }
   dcim_ = fresh;
   learnPosition(playing_, f.position());
   updateIndex();
@@ -472,6 +537,10 @@ void FanController::becomeReady(uint32_t now, bool bleOk) {
   }
   nextSettings_ = now + SETTINGS_POLL_MS;
   refreshPlay();                                 // 0.9.23: first, so the listing finds the clip's position
+  // 0.9.23: READY comes right after an answer (begin, recover) and no "s"
+  // went out since, so this listing begins at the card's first clip whatever
+  // else the MCU said meanwhile: no get_playinfo and no wait before it.
+  noteAnswered();
   refreshCatalog();
   if (first) {
     bootPlayKnown_ = playing_[0] != '\0';
@@ -596,14 +665,25 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
     case CmdType::PLAY_INDEX: {                    // 0.9.23: the nth name of the full listing, read now
       if (c.param < 1) { setErr("badindex"); return; }
       IndexFinder f(c.param);
-      if (listing(&IndexFinder::feedThunk, &f) <= 0) { setErr("timeout"); return; }
+      bool clean = false;
+      if (listing(&IndexFinder::feedThunk, &f, &clean) <= 0) { setErr("timeout"); return; }
       f.finish();
-      if (!f.found()) {                            // an "s" reply may go on after a gap: once more, as PLAY_SLOT
+      bool trusted = trustRead(f.first(), clean);
+      // Not in this read (an "s" reply may go on after a gap), or the read
+      // did not begin at the card's first clip, so its nth is another clip
+      // (review 2026-12, second): once more, as PLAY_SLOT. Only a read that
+      // begins at the first clip gives the nth.
+      if (!f.found() || !trusted) {
+        // A first read that started clean and held no clip name ended before
+        // the first clip: the second begins at the first clip, whether the
+        // rest of that listing or the next listing comes first in it.
+        const bool fromStart = clean && !f.first()[0];
         f.restart();
-        listingAgain(&IndexFinder::feedThunk, &f);
+        trusted = listingAgain(&IndexFinder::feedThunk, &f) > 0;
         f.finish();
+        trusted = trusted && trustRead(f.first(), fromStart);
       }
-      if (!f.found()) { setErr("badindex"); return; }
+      if (!f.found() || !trusted) { setErr("badindex"); return; }
       learnPosition(f.name(), c.param);
       expectClipUntil_ = timeNow() + EXPECT_CLIP_MS;   // from the "t": the reads before it may take seconds
       // Only "t": the MCU drops a "t" that follows "a" (switcher on) at once.
@@ -612,21 +692,32 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
     }
     case CmdType::PLAY_SLOT: {                     // the full listing
       SlotFinder f(c.param);
-      if (listing(&SlotFinder::feedThunk, &f) <= 0) { setErr("timeout"); return; }
+      bool clean = false;
+      if (listing(&SlotFinder::feedThunk, &f, &clean) <= 0) { setErr("timeout"); return; }
       f.finish();
+      bool trusted = trustRead(f.first(), clean);
       // 0.9.23: an "s" reply may go on after a gap longer than the first read's
       // quiet window: once the first listing has ended, read it once more with
       // a list start's (LIST_QUIET_MS), from its first line, before giving up
-      // (listingAgain; ListRunner::capture reads twice too).
-      if (!f.found()) {
+      // (listingAgain; ListRunner::capture reads twice too). The same when the
+      // read did not begin at the card's first clip: the clip it found is on
+      // the card, but its place is not the one counted.
+      char firstFind[holofan::CLIP_NAME_MAX + 1] = {0};
+      if (!f.found() || !trusted) {
+        if (f.found()) strncpy(firstFind, f.name(), sizeof(firstFind) - 1);
+        const bool fromStart = clean && !f.first()[0];   // as PLAY_INDEX
         f.restart();
-        listingAgain(&SlotFinder::feedThunk, &f);
+        trusted = listingAgain(&SlotFinder::feedThunk, &f) > 0;
         f.finish();
+        trusted = trusted && trustRead(f.first(), fromStart);
       }
-      if (!f.found()) { setErr("noslot"); return; }
-      learnPosition(f.name(), f.position());
+      // A clip found only by reads that did not begin at the first clip still
+      // plays (#HLFT matches by name, as up to 0.9.22), its place unknown: idx=0.
+      const char* name = f.found() ? f.name() : firstFind;
+      if (!name[0]) { setErr("noslot"); return; }
+      learnPosition(name, f.found() && trusted ? f.position() : 0);
       expectClipUntil_ = timeNow() + EXPECT_CLIP_MS;   // as PLAY_INDEX
-      playback = act("t", f.name());               // "t" only, as PLAY_INDEX
+      playback = act("t", name);                   // "t" only, as PLAY_INDEX
       break;
     }
     case CmdType::PAUSE: playback = act("h"); break;
@@ -669,6 +760,14 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       if (act(c.param ? "a" : "b")) st_.switcher = c.param ? 1 : 0;
       break;
     case CmdType::CATALOG_REFRESH:
+      // #HLFC and the end of a clip lease (READY's refresh comes right after an
+      // answer): get_playinfo first, unless the MCU has answered since our
+      // last "s". It answers only once it has printed any listing before (an
+      // upload's, a clip list's, a raw "s"), so the read then begins at the
+      // card's first clip, as READY's does, and finds the playing clip's
+      // place. Here, not in refreshCatalog: its 1 KB reply then is not on the
+      // stack under the refresh's line and finder.
+      if (!startsClean()) refreshPlay();
       refreshCatalog();
       break;
     case CmdType::BLUETOOTH:
