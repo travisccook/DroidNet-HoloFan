@@ -1,5 +1,7 @@
 // Drives the fan's LED/SD MCU for the #HLF playback commands and keeps the
-// cached status and catalog that #HLFS / #HLFD answer from (docs/SERIAL_COMMANDS.md).
+// cached status, and the clip count and line, that #HLFS / #HLFD answer from
+// (docs/SERIAL_COMMANDS.md). 0.9.23: no clip names are kept; every listing
+// read streams (SlotFinder, IndexFinder), so the card's file count has no cap.
 // Pure C++ over an injected McuLink, so the native env tests it with a fake.
 // Single task: on the fan everything here runs on the MCU task.
 #ifndef FAN_CONTROLLER_H
@@ -126,7 +128,8 @@ class FanController {
   explicit FanController(McuLink& link) : link_(link) {}
 
   // Wake the MCU and ask for its settings, up to SETTING_TRIES times. If it
-  // answers: READY, then load the catalog and the play state. Else NOMCU.
+  // answers: READY, then read the play state and the clip listing (the
+  // catalog refresh). Else NOMCU.
   void begin(uint32_t now);
   // Run one playback action (PLAY_INDEX .. CATALOG_REFRESH). STATUS,
   // CATALOG_DUMP, POWER_* and LIST_START (the list runner's) are not for this
@@ -237,7 +240,11 @@ class FanController {
   void setClock(NowFn now);
 
   const holofan::Status& status() const { return st_; }
-  const holofan::Catalog& catalog() const { return cat_; }
+  // 0.9.23, from the last catalog refresh (READY, #HLFC, the end of a clip
+  // lease): the card's clip count and #HLFD's line. A refresh that got no
+  // answer keeps the ones before.
+  int clipCount() const { return dcim_.count(); }
+  const holofan::CatalogLine& catalogLine() const { return dcim_; }
   // The MCU has answered get_setting at least once since boot (OTA validity gate).
   bool mcuAnswered() const { return answered_; }
   // get_setting + get_playinfo requests that went unanswered or were tried
@@ -260,6 +267,12 @@ class FanController {
   int clipOnCard(const char* name);    // 1 yes, 0 no, -1 the listing failed
   void reportLease(const char* text);
   void refreshCatalog();
+  // One streamed "s" listing into feed (McuLink::transactChunks); the bytes
+  // read, or -1 if the line could not be built.
+  int listing(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, uint32_t quietMs = CHUNK_QUIET_MS);
+  // 0.9.23: a listing read found `name` at 1-based position `pos` (0: not
+  // listed). idx= shows it while that clip plays (updateIndex).
+  void learnPosition(const char* name, int pos);
   bool act(const char* cmd, const char* arg = nullptr);
   void setErr(const char* e);
   void updateIndex();
@@ -268,7 +281,9 @@ class FanController {
 
   McuLink&         link_;
   holofan::Status  st_;
-  holofan::Catalog cat_;
+  holofan::CatalogLine dcim_;          // 0.9.23: the count and #HLFD's line, not the names
+  char     posName_[holofan::CLIP_NAME_MAX + 1] = {0};   // the clip whose listing position is known ...
+  int      posIndex_ = 0;              // ... and that position (1-based; 0 = not listed)
   char     playing_[holofan::CLIP_NAME_MAX + 1] = {0};   // full PlayInfo name
   bool     answered_ = false;
   bool     muted_ = false;

@@ -7,8 +7,8 @@ namespace fanlogic {
 using holofan::CmdType;
 using holofan::FanState;
 
-// A 32-name listing is about 450 bytes. A longer one is cut here: the catalog
-// then holds the names that fit, and the rest is drained (settleIfCut).
+// The get_setting and get_playinfo replies are read into this much, on the
+// MCU task's stack. A clip listing is never buffered (0.9.23): it streams.
 static constexpr size_t REPLY_BUF = 1024;
 enum : uint8_t { OV_VOLUME = 1, OV_LOOP = 2, OV_BRIGHTNESS = 4, OV_CLIP = 8 };   // overridden_ bits
 
@@ -187,12 +187,23 @@ void FanController::restoreSettingsAfterLease() {
 }
 
 int FanController::clipOnCard(const char* name) {
+  SlotFinder f(name);
+  if (listing(&SlotFinder::feedThunk, &f) <= 0) return -1;
+  f.finish();
+  if (f.found()) learnPosition(name, f.position());
+  return f.found() ? 1 : 0;
+}
+
+int FanController::listing(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, uint32_t quietMs) {
   char line[MCU_LINE_MAX];
   if (buildLine("s", nullptr, 0, line, sizeof(line)) < 0) return -1;
-  SlotFinder f(name);
-  if (link_.transactChunks(line, LIST_TIMEOUT_MS, &SlotFinder::feedThunk, &f) <= 0) return -1;
-  f.finish();
-  return f.found() ? 1 : 0;
+  return link_.transactChunks(line, LIST_TIMEOUT_MS, feed, ctx, quietMs);
+}
+
+void FanController::learnPosition(const char* name, int pos) {
+  strncpy(posName_, name ? name : "", sizeof(posName_) - 1);
+  posName_[sizeof(posName_) - 1] = '\0';
+  posIndex_ = pos;
 }
 
 // The clip part of a restore (after the settings part): one try per poll.
@@ -345,24 +356,29 @@ void FanController::switchBleIfDue() {
   report(text);
 }
 
+// 0.9.23: one streamed listing, kept as numbers: the card's clip count,
+// #HLFD's line (as many names as fit one mesh command) and the playing
+// clip's position. transactChunks reads the whole listing (on the fan it
+// waits while the MCU is still printing), so nothing is cut or drained.
 void FanController::refreshCatalog() {
-  char line[MCU_LINE_MAX], reply[REPLY_BUF] = {0};
-  if (buildLine("s", nullptr, 0, line, sizeof(line)) < 0) return;
-  int n = link_.transact(line, nullptr, LIST_TIMEOUT_MS, reply, sizeof(reply));
-  if (n <= 0) {
-    setErr("timeout");                 // keep the old catalog
+  holofan::CatalogLine fresh;
+  IndexFinder f(0, playing_[0] ? playing_ : nullptr, &holofan::CatalogLine::addThunk, &fresh);
+  if (listing(&IndexFinder::feedThunk, &f) <= 0) {
+    setErr("timeout");                 // keep the old count and line
     return;
   }
-  settleIfCut(link_, n, sizeof(reply));   // a listing longer than the buffer is still being printed
-  parseList(reply, cat_);
+  f.finish();
+  dcim_ = fresh;
+  learnPosition(playing_, f.position());
   updateIndex();
   setErr("none");
 }
 
+// idx=: the playing clip's position, when a listing read found that clip
+// (refresh, #HLFG, #HLFT, the restore); 0 for a clip none has found since
+// it started (loop all moving on, a list's change) or one not listed.
 void FanController::updateIndex() {
-  st_.fileIndex = 0;
-  for (int i = 0; i < cat_.count; i++)
-    if (playing_[0] && strcmp(cat_.entries[i].name, playing_) == 0) { st_.fileIndex = i + 1; return; }
+  st_.fileIndex = playing_[0] && strcmp(playing_, posName_) == 0 ? posIndex_ : 0;
 }
 
 bool FanController::act(const char* cmd, const char* arg) {
@@ -434,8 +450,8 @@ void FanController::becomeReady(uint32_t now, bool bleOk) {
     else bleDue_ = true;
   }
   nextSettings_ = now + SETTINGS_POLL_MS;
+  refreshPlay();                                 // 0.9.23: first, so the listing finds the clip's position
   refreshCatalog();
-  refreshPlay();
   if (first) {
     bootPlayKnown_ = playing_[0] != '\0';
     strncpy(bootClip_, playing_, sizeof(bootClip_) - 1);
@@ -556,18 +572,23 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
     default: break;
   }
   switch (c.type) {
-    case CmdType::PLAY_INDEX:
-      if (c.param < 1 || c.param > cat_.count) { setErr("badindex"); return; }
+    case CmdType::PLAY_INDEX: {                    // 0.9.23: the nth name of the full listing, read now
+      if (c.param < 1) { setErr("badindex"); return; }
+      IndexFinder f(c.param);
+      if (listing(&IndexFinder::feedThunk, &f) <= 0) { setErr("timeout"); return; }
+      f.finish();
+      if (!f.found()) { setErr("badindex"); return; }
+      learnPosition(f.name(), c.param);
       // Only "t": the MCU drops a "t" that follows "a" (switcher on) at once.
-      playback = act("t", cat_.entries[c.param - 1].name);
+      playback = act("t", f.name());
       break;
-    case CmdType::PLAY_SLOT: {                     // the full listing, not the 32-entry catalog
-      char line[MCU_LINE_MAX];
-      if (buildLine("s", nullptr, 0, line, sizeof(line)) < 0) return;
+    }
+    case CmdType::PLAY_SLOT: {                     // the full listing
       SlotFinder f(c.param);
-      if (link_.transactChunks(line, LIST_TIMEOUT_MS, &SlotFinder::feedThunk, &f) <= 0) { setErr("timeout"); return; }
+      if (listing(&SlotFinder::feedThunk, &f) <= 0) { setErr("timeout"); return; }
       f.finish();
       if (!f.found()) { setErr("noslot"); return; }
+      learnPosition(f.name(), f.position());
       playback = act("t", f.name());               // "t" only, as PLAY_INDEX
       break;
     }

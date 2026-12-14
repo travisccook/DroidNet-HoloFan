@@ -31,7 +31,7 @@ static char              s_latched[CON_LINE_MAX + 1] = "";   // guarded by s_loc
 static std::atomic<bool> s_answered{false};
 static SemaphoreHandle_t s_lock = nullptr;
 static holofan::Status   s_status;      // guarded by s_lock
-static holofan::Catalog  s_catalog;     // guarded by s_lock
+static holofan::CatalogLine s_dcim;     // guarded by s_lock: #HLFD's line (0.9.23: no names kept)
 static char              s_diag[holofan::REPLY_MAX + 1] = "#HL:FANDIAG st=BOOT";   // guarded by s_lock
 static McuUart           s_link;
 static fanlogic::FanController s_fan(s_link);
@@ -68,7 +68,7 @@ static void publish() {
            s_fan.bootVolume(), fanMeshTxDbm(), (unsigned long)mcuFree, (unsigned long)fanMeshStackFree(), last);
   xSemaphoreTake(s_lock, portMAX_DELAY);
   s_status = s_fan.status();
-  s_catalog = s_fan.catalog();
+  s_dcim = s_fan.catalogLine();
   strcpy(s_diag, diag);
   xSemaphoreGive(s_lock);
 }
@@ -78,7 +78,7 @@ static void report(holofan::FanState& last) {
   if (s.state == last) return;
   last = s.state;
   if (s.state == holofan::FanState::READY)
-    con("[fan] MCU READY: %d clips, br=%d vol=%d", s_fan.catalog().count, s.brightness, s.volume);
+    con("[fan] MCU READY: %d clips, br=%d vol=%d", s_fan.clipCount(), s.brightness, s.volume);
   else
     con("[fan] MCU not answering (NOMCU): playback commands are dropped");
 }
@@ -273,12 +273,19 @@ bool fanMcuPost(const holofan::Cmd& c) {
   return s_queue && xQueueSend(s_queue, &c, 0) == pdTRUE;
 }
 
-void fanMcuSnapshot(holofan::Status* status, holofan::Catalog* catalog) {
-  if (!s_lock) return;
+void fanMcuSnapshot(holofan::Status* status) {
+  if (!s_lock || !status) return;
   xSemaphoreTake(s_lock, portMAX_DELAY);
-  if (status) *status = s_status;
-  if (catalog) *catalog = s_catalog;
+  *status = s_status;
   xSemaphoreGive(s_lock);
+}
+
+int fanMcuCatalogLine(char* out, size_t size) {
+  if (!s_lock) { if (size) out[0] = '\0'; return 0; }
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  int n = s_dcim.format(out, size);
+  xSemaphoreGive(s_lock);
+  return n;
 }
 
 bool fanMcuAnswered() { return s_answered; }
@@ -323,7 +330,7 @@ int fanMcuVolumeResult(uint32_t id) {
 
 bool fanMcuReady() {
   holofan::Status s;
-  fanMcuSnapshot(&s, nullptr);
+  fanMcuSnapshot(&s);
   return s_linkUp && s.state == holofan::FanState::READY;
 }
 

@@ -1,6 +1,7 @@
 #include <unity.h>
 #include <stdio.h>
 #include <string.h>
+#include <algorithm>
 #include <string>
 #include <vector>
 #include "FanController.h"
@@ -64,6 +65,26 @@ class FakeMcu : public McuLink {
     snprintf(reply, size, "%s", r.c_str());
     return (int)strlen(reply);
   }
+  // 0.9.23: with streamChunks the "s" listing comes in 128-byte pieces, as
+  // McuUart reads it, however long it is; listGapAt > 0 cuts it there for a
+  // read whose quiet window is listGapMs or shorter (the MCU paused
+  // mid-listing). Without streamChunks: McuLink's default (1 KB collected,
+  // the rest settled), as before.
+  bool streamChunks = false;
+  size_t listGapAt = 0;
+  uint32_t listGapMs = 0;
+  std::vector<uint32_t> chunkQuiet;   // quietMs of each transactChunks, in order
+  int transactChunks(const char* line, uint32_t timeoutMs, void (*feed)(void* ctx, const char* b, size_t n), void* ctx,
+                     uint32_t quietMs = CHUNK_QUIET_MS) override {
+    chunkQuiet.push_back(quietMs);
+    if (!streamChunks) return McuLink::transactChunks(line, timeoutMs, feed, ctx, quietMs);
+    lines.push_back(line);
+    std::string r;
+    if (alive && strcmp(line, "s\n") == 0) r = list;
+    if (listGapAt > 0 && listGapAt < r.size() && quietMs <= listGapMs) r.resize(listGapAt);
+    for (size_t i = 0; i < r.size(); i += 128) feed(ctx, r.data() + i, std::min<size_t>(128, r.size() - i));
+    return (int)r.size();
+  }
   int expect(const char* line, const char* const*, int, uint32_t) override {
     if (line) lines.push_back(line);
     return -1;
@@ -96,7 +117,6 @@ class FakeMcu : public McuLink {
   std::string last() const { return lines.empty() ? "" : lines.back(); }
 };
 
-static constexpr int CATALOG_MAX_TEST = holofan::CATALOG_MAX;
 static FakeMcu* mcu;
 static FanController* fan;
 
@@ -121,7 +141,7 @@ void test_begin_ready_loads_settings_catalog_and_play() {
   TEST_ASSERT_EQUAL(2, s.brightness);
   TEST_ASSERT_EQUAL(3, s.volume);            // the MCU's own volume is left alone
   TEST_ASSERT_TRUE(s.loopAll);
-  TEST_ASSERT_EQUAL(4, fan->catalog().count);
+  TEST_ASSERT_EQUAL(4, fan->clipCount());
   TEST_ASSERT_EQUAL_STRING("02-Name.bin", s.fileName);
   TEST_ASSERT_EQUAL(1, s.fileIndex);
   TEST_ASSERT_EQUAL((int)holofan::Play::PLAYING, (int)s.play);
@@ -163,7 +183,7 @@ void test_nomcu_recovers_on_retry() {
   mcu->alive = true;
   fan->poll(2 * NOMCU_RETRY_MS);
   TEST_ASSERT_EQUAL((int)FanState::READY, (int)fan->status().state);
-  TEST_ASSERT_EQUAL(4, fan->catalog().count);
+  TEST_ASSERT_EQUAL(4, fan->clipCount());
   TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
 }
 
@@ -175,9 +195,55 @@ void test_poll_cadence_and_update() {
   mcu->playinfo = "PlayInfo \"04-Name.bin\" pause 19 24\n";
   fan->poll(POLL_MS);
   TEST_ASSERT_EQUAL(polls + 1, mcu->count("get_playinfo\n"));
-  TEST_ASSERT_EQUAL(3, fan->status().fileIndex);
+  // 0.9.23: no names are kept, so a clip that started by itself has no
+  // position until a listing read finds it (#HLFC here)
+  TEST_ASSERT_EQUAL(0, fan->status().fileIndex);
   TEST_ASSERT_EQUAL((int)holofan::Play::IDLE, (int)fan->status().play);
   TEST_ASSERT_EQUAL(19, fan->status().progress);
+  run(CmdType::CATALOG_REFRESH);
+  TEST_ASSERT_EQUAL(3, fan->status().fileIndex);
+}
+
+// 0.9.23: at READY the PlayInfo read comes before the listing, so the
+// listing finds the playing clip's position (idx=) at once.
+void test_ready_reads_the_clip_before_the_listing() {
+  fan->begin(0);
+  size_t p = mcu->indexOf("get_playinfo\n"), s = mcu->indexOf("s\n");
+  TEST_ASSERT_TRUE(p != (size_t)-1 && s != (size_t)-1);
+  TEST_ASSERT_TRUE(p < s);
+  TEST_ASSERT_EQUAL(1, fan->status().fileIndex);
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+}
+
+// Positions past the old 32-name catalog, from a streamed listing over 1 KB.
+static std::string longListing(int names);
+
+void test_idx_past_32_from_a_streamed_listing() {
+  mcu->streamChunks = true;
+  mcu->list = longListing(80);                       // 1680 bytes
+  mcu->playinfo = "PlayInfo \"79-LongClipName.bin\" playing 1 24\n";
+  fan->begin(0);
+  TEST_ASSERT_EQUAL(80, fan->clipCount());
+  TEST_ASSERT_EQUAL(80, fan->status().fileIndex);
+}
+
+// A position learned by #HLFT, #HLFG or a refresh holds while that clip plays.
+void test_idx_follows_play_slot_and_play_index() {
+  fan->begin(0);
+  run(CmdType::PLAY_SLOT, 4);
+  mcu->playinfo = "PlayInfo \"04-Name.bin\" playing 1 24\n";
+  fan->poll(POLL_MS);
+  TEST_ASSERT_EQUAL(3, fan->status().fileIndex);
+  run(CmdType::PLAY_INDEX, 2, POLL_MS);
+  mcu->playinfo = "PlayInfo \"03-Name.bin\" playing 1 24\n";
+  fan->poll(2 * POLL_MS);
+  TEST_ASSERT_EQUAL(2, fan->status().fileIndex);
+  mcu->playinfo = "PlayInfo \"05-Name.bin\" playing 1 24\n";   // loop all moved on by itself
+  fan->poll(3 * POLL_MS);
+  TEST_ASSERT_EQUAL(0, fan->status().fileIndex);
+  mcu->playinfo = "PlayInfo \"03-Name.bin\" playing 1 24\n";   // and back to a clip with a known place
+  fan->poll(4 * POLL_MS);
+  TEST_ASSERT_EQUAL(2, fan->status().fileIndex);
 }
 
 void test_ready_goes_nomcu_after_silent_polls() {
@@ -198,19 +264,58 @@ void test_play_index_sends_only_the_name() {
   fan->begin(0);
   size_t before = mcu->lines.size();
   run(CmdType::PLAY_INDEX, 3);
-  TEST_ASSERT_EQUAL(before + 1, mcu->lines.size());
+  TEST_ASSERT_EQUAL(before + 2, mcu->lines.size());   // 0.9.23: the listing, then "t" alone
+  TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[before].c_str());
   TEST_ASSERT_EQUAL_STRING("t 04-Name.bin\n", mcu->last().c_str());
   TEST_ASSERT_EQUAL(-1, fan->status().switcher);
   TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
 }
 
+// 0.9.23: n past the card's clips is badindex after the listing, and no "t";
+// n below 1 (never parsed) without one.
 void test_play_index_out_of_range() {
   fan->begin(0);
   size_t before = mcu->lines.size();
-  run(CmdType::PLAY_INDEX, 5);
   run(CmdType::PLAY_INDEX, 0);
   TEST_ASSERT_EQUAL(before, mcu->lines.size());
   TEST_ASSERT_EQUAL_STRING("badindex", fan->status().err);
+  run(CmdType::PLAY_SLOT, 3);                        // err=none again
+  before = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 5);
+  TEST_ASSERT_EQUAL_STRING("badindex", fan->status().err);
+  for (size_t i = before; i < mcu->lines.size(); i++) TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[i].c_str());
+}
+
+// #HLFG<n> (0.9.23): the nth name of the card as it is now, read each time
+// (no names kept): a card that changed behind the fan's back plays right.
+void test_play_index_reads_the_listing_each_time() {
+  fan->begin(0);
+  mcu->list = "10-A.bin\n11-B.bin\n12-C.bin\n";
+  run(CmdType::PLAY_INDEX, 2);
+  TEST_ASSERT_EQUAL_STRING("t 11-B.bin\n", mcu->last().c_str());
+  TEST_ASSERT_EQUAL(4, fan->clipCount());            // the count is the last refresh's
+}
+
+// Past the old 32-name catalog and past 1 KB of listing.
+void test_play_index_past_32_and_past_1kb() {
+  mcu->streamChunks = true;
+  mcu->list = longListing(80);
+  fan->begin(0);
+  run(CmdType::PLAY_INDEX, 33);
+  TEST_ASSERT_EQUAL_STRING("t 32-LongClipName.bin\n", mcu->last().c_str());
+  run(CmdType::PLAY_INDEX, 80);
+  TEST_ASSERT_EQUAL_STRING("t 79-LongClipName.bin\n", mcu->last().c_str());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+}
+
+void test_play_index_without_a_listing_is_timeout() {
+  fan->begin(0);
+  mcu->list = "";
+  size_t before = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 1);
+  TEST_ASSERT_EQUAL_STRING("timeout", fan->status().err);
+  TEST_ASSERT_EQUAL(0, mcu->count("t 02-Name.bin\n"));
+  TEST_ASSERT_TRUE(mcu->lines.size() > before);
 }
 
 // A playback command makes the next poll come soon, so #HLFS catches up.
@@ -610,6 +715,24 @@ void test_restore_after_lease_skips_a_missing_clip() {
   TEST_ASSERT_EQUAL((size_t)-1, after(mcu, mark, "t 02-Name.bin\n"));
 }
 
+// 0.9.23: the restore's own listing read gives the restored clip's position
+// on the card as it is after the lease.
+void test_restore_learns_the_restored_clip_position() {
+  mcu->setting = "setting on one 2 2 164 F-S12\n";
+  mcu->playinfo = "PlayInfo \"03-Name.bin\" playing 1 24\n";
+  fan->begin(0);
+  TEST_ASSERT_EQUAL(2, fan->status().fileIndex);
+  fan->beginLease();
+  mcu->list = "01-New.bin\n02-Name.bin\n03-Name.bin\n04-Name.bin\n05-Name.bin\n";   // an upload
+  mcu->playinfo = "PlayInfo \"05-Name.bin\" playing 1 24\n";
+  fan->endLease(true);
+  fan->poll(POLL_MS);
+  TEST_ASSERT_EQUAL(1, mcu->count("t 03-Name.bin\n"));
+  mcu->playinfo = "PlayInfo \"03-Name.bin\" playing 2 24\n";
+  fan->poll(2 * POLL_MS);
+  TEST_ASSERT_EQUAL(3, fan->status().fileIndex);
+}
+
 // Review of 0833ada: a lease that changed nothing (a list, EXISTS, an SPI
 // failure: release(false)) arms no restore; in loop all the clip moves on.
 void test_read_only_lease_restores_nothing() {
@@ -995,7 +1118,7 @@ void test_play_slot_reaches_past_the_catalog() {
   }
   mcu->list = big;
   fan->begin(0);
-  TEST_ASSERT_EQUAL(CATALOG_MAX_TEST, fan->catalog().count);
+  TEST_ASSERT_EQUAL(40, fan->clipCount());           // 0.9.23: the true count, not 32
   run(CmdType::PLAY_SLOT, 39);
   TEST_ASSERT_EQUAL_STRING("t 39-Clip.bin\n", mcu->last().c_str());
 }
@@ -1011,8 +1134,10 @@ static std::string longListing(int names) {
 }
 
 // Review 2026-11: transact() returns when the 1 KB reply buffer is full, with
-// the MCU still printing the listing; the next line (get_playinfo) then went
-// to a busy MCU, which drops or misreads it. The rest is drained first.
+// the MCU still printing the listing; the next line then went to a busy
+// MCU, which drops or misreads it. The rest is drained first. 0.9.23: the
+// refresh reads through transactChunks; here McuLink's default (1 KB, then
+// the settle), which McuUart replaces with a read of the whole listing.
 void test_catalog_longer_than_the_reply_buffer_is_drained_first() {
   mcu->list = longListing(80);                       // 1680 bytes
   fan->begin(0);
@@ -1020,12 +1145,25 @@ void test_catalog_longer_than_the_reply_buffer_is_drained_first() {
   TEST_ASSERT_TRUE(s != (size_t)-1);
   TEST_ASSERT_TRUE(mcu->settledAfter(s));
   TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->settleQuietAfter(s));
-  TEST_ASSERT_EQUAL_STRING("get_playinfo\n", mcu->lines[s + 1].c_str());
-  TEST_ASSERT_EQUAL(CATALOG_MAX_TEST, fan->catalog().count);
   run(CmdType::CATALOG_REFRESH);                     // #HLFC
   size_t s2 = mcu->indexOf("s\n", 1);
   TEST_ASSERT_TRUE(s2 != (size_t)-1);
   TEST_ASSERT_TRUE(mcu->settledAfter(s2));
+}
+
+// 0.9.23: the refresh streams the whole listing, so the count and #HLFD's n=
+// are the card's, past 32 and past 1 KB; the line still fits one mesh command.
+void test_catalog_refresh_counts_a_streamed_listing_over_1kb() {
+  mcu->streamChunks = true;
+  mcu->list = longListing(80);
+  fan->begin(0);
+  TEST_ASSERT_EQUAL(80, fan->clipCount());
+  TEST_ASSERT_EQUAL(1, (int)mcu->chunkQuiet.size());
+  TEST_ASSERT_EQUAL_UINT32(CHUNK_QUIET_MS, mcu->chunkQuiet[0]);   // the refresh's window, as before
+  char out[holofan::REPLY_MAX + 1];
+  int n = fan->catalogLine().format(out, sizeof(out));
+  TEST_ASSERT_LESS_OR_EQUAL((int)holofan::REPLY_MAX, n);
+  TEST_ASSERT_EQUAL_STRING_LEN("#HL:FANDCIM n=80 1=00-LongClipName.bin 2=01-", out, 44);
 }
 
 // A listing that fits needs no extra wait.
@@ -1125,16 +1263,16 @@ void test_playinfo_name_sanitized() {
   char out[256];
   TEST_ASSERT_GREATER_THAN(0, holofan::formatStatus(fan->status(), out, sizeof(out)));
   TEST_ASSERT_NULL(strchr(out, '^'));
-  TEST_ASSERT_GREATER_THAN(0, holofan::formatCatalog(fan->catalog(), out, sizeof(out)));
+  TEST_ASSERT_GREATER_THAN(0, fan->catalogLine().format(out, sizeof(out)));
   TEST_ASSERT_NULL(strchr(out, '^'));
 }
 
 void test_catalog_never_carries_caret() {
   mcu->list = "02-Name.bin\na^b.bin\n03-Name.bin\n";
   fan->begin(0);
-  TEST_ASSERT_EQUAL(2, fan->catalog().count);
+  TEST_ASSERT_EQUAL(2, fan->clipCount());
   char out[256];
-  holofan::formatCatalog(fan->catalog(), out, sizeof(out));
+  fan->catalogLine().format(out, sizeof(out));
   TEST_ASSERT_NULL(strchr(out, '^'));
 }
 
@@ -1148,8 +1286,10 @@ void test_catalog_refresh() {
   fan->begin(0);
   mcu->list = "07-New.bin\n";
   run(CmdType::CATALOG_REFRESH);
-  TEST_ASSERT_EQUAL(1, fan->catalog().count);
-  TEST_ASSERT_EQUAL_STRING("07-New.bin", fan->catalog().entries[0].name);
+  TEST_ASSERT_EQUAL(1, fan->clipCount());
+  char out[holofan::REPLY_MAX + 1];
+  fan->catalogLine().format(out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("#HL:FANDCIM n=1 1=07-New.bin", out);
   TEST_ASSERT_EQUAL(0, fan->status().fileIndex);   // 02-Name.bin is no longer listed
 }
 
@@ -1158,7 +1298,7 @@ void test_catalog_refresh_timeout_keeps_old() {
   fan->begin(0);
   mcu->list = "";
   run(CmdType::CATALOG_REFRESH);
-  TEST_ASSERT_EQUAL(4, fan->catalog().count);
+  TEST_ASSERT_EQUAL(4, fan->clipCount());
   TEST_ASSERT_EQUAL_STRING("timeout", fan->status().err);
 }
 
@@ -1167,7 +1307,7 @@ void test_unsafe_names_never_listed() {
   fan->begin(0);
   mcu->list = "02-Name.bin\nbad name.bin\nv\n";
   run(CmdType::CATALOG_REFRESH);
-  TEST_ASSERT_EQUAL(1, fan->catalog().count);
+  TEST_ASSERT_EQUAL(1, fan->clipCount());
 }
 
 void test_send_failure_reported() {
@@ -1206,7 +1346,7 @@ void test_begin_ready_on_playinfo_only() {
   fan->begin(0);
   TEST_ASSERT_EQUAL((int)FanState::READY, (int)fan->status().state);
   TEST_ASSERT_TRUE(fan->mcuAnswered());
-  TEST_ASSERT_EQUAL(4, fan->catalog().count);
+  TEST_ASSERT_EQUAL(4, fan->clipCount());
   TEST_ASSERT_EQUAL_STRING("02-Name.bin", fan->status().fileName);
 }
 
@@ -1368,6 +1508,14 @@ int main(int, char**) {
   RUN_TEST(test_play_slot_plays_the_matching_name);
   RUN_TEST(test_play_slot_missing_is_noslot);
   RUN_TEST(test_play_slot_reaches_past_the_catalog);
+  RUN_TEST(test_catalog_refresh_counts_a_streamed_listing_over_1kb);
+  RUN_TEST(test_ready_reads_the_clip_before_the_listing);
+  RUN_TEST(test_idx_past_32_from_a_streamed_listing);
+  RUN_TEST(test_idx_follows_play_slot_and_play_index);
+  RUN_TEST(test_play_index_reads_the_listing_each_time);
+  RUN_TEST(test_play_index_past_32_and_past_1kb);
+  RUN_TEST(test_play_index_without_a_listing_is_timeout);
+  RUN_TEST(test_restore_learns_the_restored_clip_position);
   RUN_TEST(test_play_slot_needs_the_mcu);
   RUN_TEST(test_catalog_longer_than_the_reply_buffer_is_drained_first);
   RUN_TEST(test_catalog_that_fits_is_not_settled);

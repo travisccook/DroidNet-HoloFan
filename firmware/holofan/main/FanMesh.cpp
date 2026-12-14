@@ -82,7 +82,6 @@ static QueueHandle_t       s_lines = nullptr;        // console lines from the U
 static uint8_t             s_termTarget = 0;         // WCB that last sent us a command
 static char                s_slot[17] = "?";
 static uint32_t            s_dropped = 0;            // actions dropped: MCU queue full
-static holofan::Catalog    s_catalog;                // mesh-task scratch for #HLFD
 static fanlogic::LoudTest  s_loud;                   // #HLFY bench test (0.9.4)
 static std::atomic<uint8_t> s_txDbm{0};              // #HLFO: saved mesh TX power, 0 = the default (0.9.10)
 // A #HLFY read-back may take a whole setVolumeChecked plus an MCU-task pass.
@@ -274,7 +273,7 @@ static const char* radioName(int mode) { return mode == 1 ? "on" : mode == 2 ? "
 
 static void startLoudTest(int param) {
   holofan::Status st;
-  fanMcuSnapshot(&st, nullptr);
+  fanMcuSnapshot(&st);
   if (st.state != holofan::FanState::READY) { con("[test] refused: MCU not ready"); return; }
   if (s_maint.state() != maint::State::MESH || !s_radioUp) { con("[test] refused: not on the mesh"); return; }
   if (sagProbeRunning()) { con("[test] refused: #HLFJ is sending (TX power changed)"); return; }
@@ -333,7 +332,7 @@ static void loudLoop() {
     case A::VOLUME_RESTORE:
       if (s_loudHoldEnd < 0) {                       // a #HLFV or a mute during the hold shows here
         holofan::Status st;
-        fanMcuSnapshot(&st, nullptr);
+        fanMcuSnapshot(&st);
         s_loudHoldEnd = st.volume;
       }
       s_loudReq = fanMcuVolumeChecked(s_loud.restoreVolume());
@@ -388,7 +387,7 @@ static void runFan(const holofan::Cmd& c, uint8_t sender) {
   switch (c.type) {
     case holofan::CmdType::STATUS: {
       holofan::Status s;
-      fanMcuSnapshot(&s, nullptr);
+      fanMcuSnapshot(&s);
       s_lists.statusField(s.listPos, s.listCount);   // list=<p>/<n>, or list=- (0.9.22)
       if (holofan::formatStatus(s, out, sizeof(out)) > 0) reply(sender, out);
       return;
@@ -398,8 +397,7 @@ static void runFan(const holofan::Cmd& c, uint8_t sender) {
       reply(sender, out);
       return;
     case holofan::CmdType::CATALOG_DUMP:
-      fanMcuSnapshot(nullptr, &s_catalog);
-      holofan::formatCatalog(s_catalog, out, sizeof(out));
+      fanMcuCatalogLine(out, sizeof(out));
       reply(sender, out);
       return;
     case holofan::CmdType::POWER_ON:
@@ -480,7 +478,7 @@ static bool enterMaint(uint8_t profile) {
     return false;
   }
   holofan::Status st;
-  fanMcuSnapshot(&st, nullptr);
+  fanMcuSnapshot(&st);
   s_mvDue = false;                                  // a volume not yet put back stays in s_mv
   if (fanlogic::maintVolumeEnter(s_mv, st.state == holofan::FanState::READY ? st.volume : 0) &&
       !fanMcuPost(holofan::Cmd(holofan::CmdType::VOLUME, fanlogic::MAINT_VOLUME)))
@@ -525,7 +523,7 @@ static void takeHeldMaint() {
 static void waitMaintVolume() {
   for (uint32_t t = 0; t < MAINT_VOLUME_WAIT_MS; t += 50) {
     holofan::Status st;
-    fanMcuSnapshot(&st, nullptr);
+    fanMcuSnapshot(&st);
     if (st.state != holofan::FanState::READY || st.volume == fanlogic::MAINT_VOLUME) return;
     vTaskDelay(pdMS_TO_TICKS(50));
   }
@@ -537,7 +535,7 @@ static void maintVolumeLoop() {
   if (!s_mvDue || (int32_t)(nowMs() - s_mvAt) < 0) return;
   if (s_maint.state() != maint::State::MESH) { s_mvDue = false; return; }   // in maintenance again: its return arms this
   holofan::Status st;
-  fanMcuSnapshot(&st, nullptr);
+  fanMcuSnapshot(&st);
   if (st.state != holofan::FanState::READY) { s_mvAt = nowMs() + 1000; return; }
   fanlogic::MaintVolumeRecord keep = s_mv;
   int v = fanlogic::maintVolumeLeave(s_mv);
