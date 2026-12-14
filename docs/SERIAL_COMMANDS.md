@@ -391,15 +391,18 @@ Ask what the list is doing:
                     id=- last=- when there was none
 
 The [list] lines are RTERM lines, like #HLFX's replies: a WCB prints them
-on its USB as `[TERM:16][list] ...`. Every line of a list goes to its
-starter; #HLFI's answer goes to the node that asked, and already or waiting
-to the sender of the repeated start. The fan also prints each line on its
-console (UART0). A line is one RTERM frame, sent up to 3 times while the
-send fails. Up to 4 lines wait while the fan is off the mesh (after a
-reset, until the mesh is up); a fifth drops the oldest. A line can be lost,
-so ask #HLFI when one is missing. The keys always come in this order, with
-one space between fields, and no line is longer than 160 characters (the
-longest, playing with 30 slots, has 138).
+on its USB as `[TERM:16][list] ...`. Each line is one RTERM frame. A list's
+own lines (started, refused, clip, missed, ended, resumed) go to its
+starter; the fan prints each of them once on its console (UART0) and sends
+it up to 3 times while the send fails. Up to 4 of them wait while the fan
+is off the mesh (after a reset, until the mesh is up); a fifth drops the
+oldest. The answers to a command (#HLFI's answer to the node that asked;
+waiting and already to the node that sent the #HLFH) are sent once, as the
+command arrives, and are not printed on the console; a command typed on
+the console with hl gets its answer printed there instead. A line can be
+lost, so ask #HLFI when one is missing. The keys always come in this
+order, with one space between fields, and no line is longer than 160
+characters (the longest, playing with 30 slots, has 138).
 
     [list] started id=<id> n=<n> e=<EE> skip=<SS...|->
     [list] waiting id=<id>
