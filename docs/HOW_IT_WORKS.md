@@ -406,14 +406,15 @@ three copies of a 32-name catalog, only the clip count, one clip's name and
 place, the card's first clip name (the listing check above), and #HLFD's
 188-byte line (kept twice: by the controller and for the mesh task).
 .dram0.data, IRAM and the .noinit records did not move. Its image is
-847,936 bytes. The catalog refresh no longer puts a 1 KB reply buffer on
-the MCU task's stack (its frame is 448 bytes instead of 1,136, by the
+848,176 bytes. The catalog refresh no longer puts a 1 KB reply buffer on
+the MCU task's stack (its frame is 464 bytes instead of 1,136, by the
 compiler's stack-usage report); the PlayInfo read and the settings read,
 each with a 1 KB buffer (frames of 1,344 and 1,184 bytes), are still the
-largest. #HLFC's get_playinfo runs under the command's frame (352 bytes),
-about as deep as the PlayInfo read of the restore after a clip lease. The
-wait before #HLFT's and #HLFG's second read keeps a clip name finder on
-the stack (a frame of 272 bytes instead of 32), and the UART's read-only
-wait now hands what it reads on in pieces (its frames together 256 bytes
-instead of 224). The second read then goes about 1 KB deep from the
-command's frame down, the PlayInfo read under the command about 1.8 KB.
+largest. #HLFC's get_playinfo, and the one #HLFG and #HLFT ask before a
+listing read that follows another, run under the command's frame (352
+bytes), about as deep as the PlayInfo read of the restore after a clip
+lease. The wait before #HLFT's and #HLFG's second read keeps a clip name
+finder on the stack (a frame of 272 bytes instead of 32), and the UART's
+read-only wait now hands what it reads on in pieces (its frames together
+256 bytes instead of 224). The second read then goes about 1 KB deep from
+the command's frame down, the PlayInfo read under the command about 1.8 KB.
