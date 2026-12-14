@@ -405,8 +405,8 @@ void test_restore_after_a_lease_waits_for_the_long_room() {   // Review Focus 2,
   r.fan.beginLease(); r.mcu.setting = "setting off one 3 2 164 F-S12\n"; r.fan.endLease(true);   // br 3, vol 2
   TEST_ASSERT_TRUE(r.fan.restorePending());
   r.start("#HLFH60210084160200"); r.loopFor(3600 + 9400 + 1000);   // 21 for 3600 ms, 16 for 9400 ms
-  TEST_ASSERT_EQUAL(1, r.mcu.count("m 3\n")); TEST_ASSERT_EQUAL(1, r.mcu.count("k 2\n"));   // the restore ran
-  uint32_t m = r.mcu.first("m 3\n").at, read = 0, next = 0;
+  TEST_ASSERT_EQUAL(1, r.mcu.count("m 1\n")); TEST_ASSERT_EQUAL(1, r.mcu.count("k 2\n"));   // the restore ran
+  uint32_t m = r.mcu.first("m 1\n").at, read = 0, next = 0;
   for (uint32_t a : r.mcu.times("get_setting\n")) if (a <= m) read = a;          // the read that ran it
   for (auto& x : r.mcu.sent) if (x.line.rfind("t ", 0) == 0 && x.at > m) { next = x.at; break; }
   TEST_ASSERT_TRUE(next - read >= LIST_ROOM_LONG_MS);        // not in the ~2.8 s left after entry 1

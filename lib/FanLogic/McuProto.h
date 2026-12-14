@@ -23,6 +23,9 @@ int buildLine(const char* cmd, const char* const* args, int argc, char* out, siz
 
 // The MCU's volumes are 1 to 3 ("m <v>"; there is no 0). It powers up at 3.
 constexpr int VOLUME_MAX = 3;
+// 0.9.24: the fan starts here, not at the MCU's 3. Sound and LEDs share the
+// supply: at 2 and 3 it dips and the picture skips (docs/TODO.md).
+constexpr int VOLUME_START = 1;
 
 // Raw MCU lines that may be sent from the mesh debug command (#HLFX): only
 // commands that cannot change or erase the SD card (never v, u, w, y).

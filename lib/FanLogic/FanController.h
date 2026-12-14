@@ -139,7 +139,7 @@ class FanController {
   // hold back what would not be over before its next change. A part left out
   // stays due: the settings read runs only with POLL_SETTINGS (with it the
   // clip-lease restore and, when not READY, the NOMCU retry), the PlayInfo
-  // read only with POLL_PLAYINFO, the Bluetooth switch only with POLL_BLE (one
+  // read only with POLL_PLAYINFO, the Bluetooth switch and a connect's volume only with POLL_BLE (one
   // a settings read found due runs at the next poll that allows it).
   void poll(uint32_t now, uint8_t allow);
   // The same, but each part asks gate(ctx, t) as it is about to start, t the
@@ -156,6 +156,12 @@ class FanController {
   // unknown, so poll() reads it again), NOMCU (v is still sent, unread),
   // or v out of range.
   int setVolumeChecked(int v);
+
+  // 0.9.24: the volume the fan is held to at every connect (a power-up, an ESP
+  // reset, after NOMCU) and after clip leases: VOLUME_START until a VOLUME or
+  // UNMUTE command asks for another. The MCU itself comes up at 3. A change
+  // behind our back (IR remote, phone app) is reported and left alone.
+  int wantedVolume() const { return volWant_; }
 
   // The UART to the MCU never came up: NOMCU with err=nouart (call instead of begin()).
   void markNoLink();
@@ -251,6 +257,8 @@ class FanController {
   bool refreshPlay() { PlayInfo p; return readPlay(p, true, nullptr) >= 0; }   // the MCU answered (parsed or not)
   uint32_t timeNow() const { return clock_ ? clock_() : now_; }
   void switchBleIfDue();               // the Bluetooth switch a poll without POLL_BLE left due
+  void pinVolumeIfDue();               // volWant_ set and read back after a connect
+  bool setAndReadVolume(int v);        // "m", read back, sent again once; false: no read-back, or send failed
   void settle(uint32_t quietMs, uint32_t maxMs) { link_.collect(nullptr, 0, quietMs, maxMs); }
   void report(const char* text);
   void periodicSettings(uint32_t now, bool bleOk);
@@ -272,7 +280,9 @@ class FanController {
   char     playing_[holofan::CLIP_NAME_MAX + 1] = {0};   // full PlayInfo name
   bool     answered_ = false;
   bool     muted_ = false;
-  int      preMuteVolume_ = VOLUME_MAX;
+  int      preMuteVolume_ = VOLUME_START;
+  int      volWant_ = VOLUME_START;    // what a connect sets (wantedVolume)
+  bool     volDue_ = false;            // a connect's volume is still to be set
   uint32_t now_ = 0;                   // the latest time given to begin/poll/execute
   Settings base_;                      // the MCU's settings as last read or commanded
   bool     baseValid_ = false;

@@ -541,15 +541,13 @@ static void maintVolumeLoop() {
   if (st.state != holofan::FanState::READY) { s_mvAt = nowMs() + 1000; return; }
   fanlogic::MaintVolumeRecord keep = s_mv;
   int v = fanlogic::maintVolumeLeave(s_mv);
-  if (v != 0 && !fanMcuPost(v == fanlogic::MAINT_RESTORE_UNKNOWN ? holofan::Cmd(holofan::CmdType::UNMUTE, 0)
-                                                                 : holofan::Cmd(holofan::CmdType::VOLUME, v))) {
+  if (v != 0 && !fanMcuPost(holofan::Cmd(holofan::CmdType::VOLUME, v))) {
     s_mv = keep;                                    // the MCU task's queue is full: again shortly
     s_mvAt = nowMs() + 500;
     return;
   }
   s_mvDue = false;
   if (v > 0) con("[maint] volume back to %d", v);
-  else if (v == fanlogic::MAINT_RESTORE_UNKNOWN) con("[maint] volume unmuted (it was not known before)");
 }
 
 // A session a WCB started, serving, that nobody uses: end it (0.9.21). The

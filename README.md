@@ -362,7 +362,9 @@ docs/SERIAL_COMMANDS.md ("Clip lists") has the format.
 
 Sound and picture:
 
-    #HLFV<1-3>      volume (the fan starts at 3 after every power-up)
+    #HLFV<1-3>      volume (since 0.9.24 the fan starts at 1 after every
+                    power-up; at 2 and 3 the picture can skip while sound
+                    plays: docs/TODO.md)
     #HLFB<1-3>      brightness
     #HLFW<1|0>      panel switcher on / off
     #HLFA<0|1>      Bluetooth off / on (saved; off by default)
@@ -476,7 +478,7 @@ private-data scan (tools/check_private.py) before every commit.
 [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) describes the two chips, the
 header, the UART protocol between them, the SPI clip upload, the clip format,
 the flash layout and the volume findings. tools/README.md lists the clip and
-bench tools.
+bench tools. [docs/TODO.md](docs/TODO.md) has the open problems.
 
 The mesh libraries lib/WcbCore, lib/NodeConfig, lib/MaintCore and
 lib/LiftCommands are shared with DroidNet-HoloLifter and kept identical in

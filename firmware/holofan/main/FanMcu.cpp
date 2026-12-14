@@ -206,7 +206,13 @@ static void mcuTask(void*) {
     if (got) {
       holding = false;
       if (c.type == holofan::CmdType::LIST_START) s_list.take((uint32_t)c.param, fanMeshListBusy());
-      else s_fan.execute(c, nowMs());
+      else {
+        s_fan.execute(c, nowMs());
+        bool louder = c.type == holofan::CmdType::VOLUME || c.type == holofan::CmdType::UNMUTE;
+        int vol = s_fan.status().volume;
+        if (louder && vol > fanlogic::VOLUME_START)   // 0.9.24
+          con("[fan] volume %d: the picture may skip while sound plays (the supply dips); volume 1 is clean", vol);
+      }
     }
     s_list.tick();
     if (!holdingRaw) holdingRaw = xQueueReceive(s_raw, typed, 0) == pdTRUE;

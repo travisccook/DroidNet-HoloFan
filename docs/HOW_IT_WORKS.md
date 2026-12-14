@@ -100,7 +100,9 @@ upload (host-tested; not yet tried on a fan).
 At every power-up the MCU starts at volume 3, Bluetooth on, loop all, and a
 clip upload resets it to the same state; after an upload the firmware puts
 back the volume, loop mode and brightness it had, and switches Bluetooth to
-the saved choice.
+the saved choice. Since 0.9.24 the firmware sets volume 1 as soon as the MCU
+answers (host-tested; not yet tried on a fan); until then, for the first
+moments after power-up, the MCU plays at 3.
 
 ## 4. Clip upload over SPI
 
@@ -199,6 +201,20 @@ volume 3 caused brownout resets of the ESP, and at 8 dBm normal clips played
 clean. `#HLFO<dd>` changes it (02-20 dBm, saved). Maintenance mode (Wi-Fi)
 always transmits at 20 dBm, so the fan plays at volume 1 while in maintenance
 and restores the volume afterwards.
+
+The audio alone also loads that supply, and the picture skips while sound
+plays. Measured 2026-12-14 on our fan (0.9.22, raised in the dome, a 3.9 s clip
+with the holoprojector hum, `#HLFE3730`), the share of 1 ms samples under
+each level:
+
+    volume   under 3.10 V   under 2.92 V   under 2.51 V
+    3        32-33 %        8-9 %          0.15 %
+    2        8 %            0.7 %          0.02 %
+    1        4 %            0.2 %          0.04 %
+
+The owner saw the skipping at 3 and found it better at 1. So since 0.9.24 the
+fan starts at volume 1 and warns when a command sets 2 or 3. docs/TODO.md
+has what is left to find out.
 
 The supply dips for as long as a transmission lasts, so since 0.9.17 the fan
 sends its mesh frames at 11 Mbps (a WCB sends at ESP-IDF's default, 1 Mbps):

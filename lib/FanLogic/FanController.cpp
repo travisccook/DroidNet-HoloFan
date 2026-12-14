@@ -157,11 +157,12 @@ bool FanController::takeLeaseReport(char* out, size_t size) {
 void FanController::restoreSettingsAfterLease() {
   char done[UNPROMPTED_MAX] = {0}, w[24], num[12];
   loopChangedByMcu_ = pre_.loopKnown && st_.loopAll != pre_.loopAll;
-  if (!(overridden_ & OV_VOLUME) && pre_.volume >= 1 && pre_.volume <= VOLUME_MAX && st_.volume != pre_.volume) {
-    snprintf(num, sizeof(num), "%d", pre_.volume);
+  const int vol = pre_.volume >= 1 && pre_.volume <= VOLUME_MAX ? pre_.volume : volWant_;   // not known then: the wanted one
+  if (!(overridden_ & OV_VOLUME) && st_.volume != vol) {
+    snprintf(num, sizeof(num), "%d", vol);
     if (act("m", num)) {
-      st_.volume = base_.volume = pre_.volume;
-      snprintf(w, sizeof(w), "vol %d", pre_.volume);
+      st_.volume = base_.volume = vol;
+      snprintf(w, sizeof(w), "vol %d", vol);
       appendWord(done, sizeof(done), w);
     }
   }
@@ -252,11 +253,15 @@ void FanController::periodicSettings(uint32_t now, bool bleOk) {
   if (!soon && !due(now, nextSettings_)) return;
   nextSettings_ = now + SETTINGS_POLL_MS;
   char diff[UNPROMPTED_MAX] = {0};
+  const bool bleWasOff = baseValid_ && !base_.ble;
   if (!querySettings(diff, sizeof(diff))) {
     if (soon) soonTries_--;
     return;
   }
   soonTries_ = 0;
+  // Bluetooth back on and volume 3 at once: the MCU restarted by itself, so
+  // this is a connect. A person's remote changes the volume alone.
+  if (!restoreArmed_ && bleWasOff && base_.ble && st_.volume == VOLUME_MAX && volWant_ != VOLUME_MAX) volDue_ = true;
   bool late = !bootSettingsKnown_ && bootDone_;
   if (late) {                                    // READY came through PlayInfo alone: the boot record gets this
     bootSettingsKnown_ = true;
@@ -410,15 +415,38 @@ int FanController::setVolumeChecked(int v) {
   }
   if (v != 1) muted_ = false;
   overridden_ |= OV_VOLUME;                      // wins over a pending restore
+  return setAndReadVolume(v) ? st_.volume : 0;
+}
+
+bool FanController::setAndReadVolume(int v) {
+  char num[12];
+  snprintf(num, sizeof(num), "%d", v);
   for (int i = 0; i < 2; i++) {
-    if (!act("m", num)) return 0;
+    if (!act("m", num)) return false;
     st_.volume = v;                              // the read-back corrects it
     bool read = false;
     for (int r = 0; r < VOLUME_READS && !read; r++) read = querySettings();
-    if (!read) { st_.volume = 0; baseValid_ = false; return 0; }   // unknown: poll() reads it again
-    if (st_.volume == v) return v;
+    if (!read) { st_.volume = 0; baseValid_ = false; return false; }   // unknown: poll() reads it again
+    if (st_.volume == v) return true;
   }                                              // it reported another volume: "m" was dropped
-  return st_.volume;
+  return true;
+}
+
+// A connect found the MCU at some volume (3 after a power-up): set the wanted
+// one. Waits while the volume is unknown (READY through PlayInfo alone) or
+// the read-back stayed silent; an MCU that keeps another volume is reported
+// once and left alone.
+void FanController::pinVolumeIfDue() {
+  if (!volDue_ || !baseValid_) return;
+  if (st_.volume != volWant_) {
+    if (!setAndReadVolume(volWant_)) return;     // still due: the next settings read comes first
+    if (st_.volume != volWant_) {
+      char text[UNPROMPTED_MAX];
+      snprintf(text, sizeof(text), "volume did not go to %d (MCU reports %d)", volWant_, st_.volume);
+      report(text);
+    }
+  }
+  volDue_ = false;
 }
 
 void FanController::becomeReady(uint32_t now, bool bleOk) {
@@ -429,6 +457,8 @@ void FanController::becomeReady(uint32_t now, bool bleOk) {
     bootSettingsKnown_ = baseValid_;
     bootSettings_ = base_;
   }
+  volDue_ = true;                                // the sound first: it is at 3 after a power-up
+  if (bleOk) pinVolumeIfDue();
   if (bleWant_ >= 0 && !bleStuck_ && baseValid_ && base_.ble != (bleWant_ == 1)) {
     if (bleOk) switchBle();
     else bleDue_ = true;
@@ -510,7 +540,10 @@ void FanController::poll(uint32_t now, PollGate gate, void* ctx) {
     periodicSettings(now, bleOk);
     allow = gate(ctx, timeNow());                    // the settings read took its time: the rest asks again
   }
-  if (allow & POLL_BLE) switchBleIfDue();
+  if (allow & POLL_BLE) {
+    pinVolumeIfDue();
+    switchBleIfDue();
+  }
   if (!(allow & POLL_PLAYINFO)) return;              // the PlayInfo read stays due
   if (refreshPlay()) misses_ = 0;
   else if (++misses_ >= POLL_MISSES_NOMCU) {
@@ -551,7 +584,7 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
     case CmdType::PAUSE:
       overridden_ |= OV_CLIP; break;
     case CmdType::LOOP: overridden_ |= OV_LOOP; break;
-    case CmdType::VOLUME: case CmdType::MUTE: case CmdType::UNMUTE: overridden_ |= OV_VOLUME; break;
+    case CmdType::VOLUME: case CmdType::MUTE: case CmdType::UNMUTE: overridden_ |= OV_VOLUME; volDue_ = false; break;
     case CmdType::BRIGHTNESS: overridden_ |= OV_BRIGHTNESS; break;
     default: break;
   }
@@ -580,23 +613,22 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       break;
     case CmdType::VOLUME: {
       if (c.param < 1 || c.param > 3) { setErr("badlevel"); return; }
-      if (act("m", num)) { st_.volume = c.param; base_.volume = c.param; muted_ = false; }
+      if (act("m", num)) { st_.volume = base_.volume = volWant_ = c.param; muted_ = false; }
       break;
     }
     case CmdType::MUTE:                            // volume 1 is the MCU's floor: there is no 0
       if (muted_) return;
       if (act("m", "1")) {
-        preMuteVolume_ = st_.volume >= 1 && st_.volume <= VOLUME_MAX ? st_.volume : VOLUME_MAX;
-        st_.volume = 1;
-        base_.volume = 1;
+        preMuteVolume_ = st_.volume >= 1 && st_.volume <= VOLUME_MAX ? st_.volume : volWant_;
+        st_.volume = base_.volume = volWant_ = 1;
         muted_ = true;
       }
       break;
-    case CmdType::UNMUTE: {                        // only undoes a mute; at the floor without one, the top volume
-      int v = muted_ ? preMuteVolume_ : (st_.volume == 1 ? VOLUME_MAX : 0);
-      if (v == 0) return;
+    case CmdType::UNMUTE: {                        // only undoes a mute: volume 1 without one is where the fan belongs
+      if (!muted_) return;
+      int v = preMuteVolume_;
       snprintf(num, sizeof(num), "%d", v);
-      if (act("m", num)) { st_.volume = v; base_.volume = v; muted_ = false; }
+      if (act("m", num)) { st_.volume = base_.volume = volWant_ = v; muted_ = false; }
       break;
     }
     case CmdType::LOOP:

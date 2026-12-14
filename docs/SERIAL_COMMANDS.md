@@ -75,7 +75,16 @@ Playback (silent):
     #HLFN / #HLFR   next / previous
     #HLFB<1-3>      brightness
     #HLFV<1-3>      volume. The MCU comes up at volume 3 after every power
-                    cycle
+                    cycle; since 0.9.24 the fan sets 1 as soon as the MCU
+                    answers, again after NOMCU and when the MCU restarts by
+                    itself (host-tested; not yet tried on a fan). A volume
+                    sent here holds until the fan's next power-up or ESP
+                    restart. 2 and 3 work, with a warning to the WCB that
+                    sent the command: "[fan] volume 3: the picture may skip
+                    while sound plays (the supply dips); volume 1 is clean".
+                    A volume set by the IR remote or the phone app is
+                    reported (UNPROMPTED) and left alone. #HLFU only undoes
+                    a #HLFM
     #HLFL<O|A>      loop one / all
     #HLFW<1|0>      panel switcher on / off
     #HLFC           re-read the clip list from the SD card

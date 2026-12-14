@@ -266,6 +266,10 @@ class FakeTimedMcu : public fanlogic::McuLink {
       setLoop("one");
     } else if (l == "j\n") {
       setLoop("all");
+    } else if (l.compare(0, 2, "m ") == 0 && l.size() > 2) {   // "setting <ble> <loop> <brightness> <volume> ..."
+      size_t at = setting.find(' ');
+      for (int i = 0; i < 3 && at != std::string::npos; i++) at = setting.find(' ', at + 1);
+      if (at != std::string::npos && at + 1 < setting.size()) setting[at + 1] = l[2];
     }
     if (onSend) onSend(l);
   }

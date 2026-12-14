@@ -10,7 +10,6 @@
 namespace fanlogic {
 
 constexpr int MAINT_VOLUME = 1;            // the volume while in maintenance
-constexpr int MAINT_RESTORE_UNKNOWN = -1;  // maintVolumeLeave: the old volume was not known; unmute (top volume)
 
 struct MaintVolumeRecord {
   uint32_t magic;
@@ -47,13 +46,14 @@ inline int maintVolumeEnter(MaintVolumeRecord& r, int volume) {
 }
 
 // Back on the mesh, or the first boot after maintenance: the volume to set
-// (2 or 3), MAINT_RESTORE_UNKNOWN, or 0 (no valid record, or it was 1 before).
+// (2 or 3), or 0: no valid record, it was 1 before, or not known (0.9.24: then
+// it stays at 1, where the fan starts).
 // Clears r.
 inline int maintVolumeLeave(MaintVolumeRecord& r) {
   if (!maintVolumeValid(r)) return 0;
   int v = r.volume;
   maintVolumeClear(r);
-  return v == 0 ? MAINT_RESTORE_UNKNOWN : v == MAINT_VOLUME ? 0 : v;
+  return v == MAINT_VOLUME ? 0 : v;
 }
 
 }  // namespace fanlogic

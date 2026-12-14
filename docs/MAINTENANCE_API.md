@@ -51,8 +51,9 @@ command, a newer request replacing a held one, and the refusals at 20 s.
 HoloFan 0.9.12: the fan plays at volume 1 while it is in maintenance, where
 Wi-Fi transmits at full power. The volume it had comes back 5 s after the
 fan is on the mesh again, and 8 s after the boot when maintenance ended in
-the reboot of an OTA. A power cycle in maintenance leaves the fan at its
-power-up volume, 3.
+the reboot of an OTA; a volume not known beforehand stays at 1 (0.9.24). A
+power cycle in maintenance leaves the fan at its start volume, 1 (3 before
+0.9.24).
 
 Refusals (the node stays on the mesh): profile has no SSID; already in
 maintenance; HoloLifter only: the lift is moving; HoloFan only: a #HLFY
