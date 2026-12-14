@@ -1,8 +1,9 @@
 # HoloFan firmware release
 
 Version 0.9.22, built from commit 38337dd with firmware/holofan/build.sh (ESP-IDF 11edebdbbe, release/v5.4).
-Not yet run on a fan: it has passed the native tests and builds, nothing
-more. The last image that ran on a fan is 0.9.20 (commit 3c7af72).
+This image ran on a fan in the owner's droid on 2026-12-14, updated over
+Wi-Fi from 0.9.20. firmware/holofan/README.md ("0.9.22 on a fan") has
+each check and what is still untried.
 
     manifest.json    version, commit, and each file's name, size and SHA-256
     holofan.bin      the application image: the one to send over Wi-Fi
@@ -12,7 +13,10 @@ manifest.json is the file for a program to read: it names the OTA image
 
 ## What's new in 0.9.22
 
-Not yet run on a fan.
+Run on a fan: lists of 2, 8 and 9 clips played 72 changes over 3 to 4
+laps each, every one confirmed by the fan's controller on the first try,
+none late and none missed; a 30-entry list started and ran. The lists were
+not filmed.
 
 - The fan can play a clip list by itself, when DroidNet Signal Booster
   asks it to. The list gives the slots and each clip's length. The fan
@@ -26,21 +30,36 @@ Not yet run on a fan.
   when no list plays.
 - #HLFQ shows hwm=: the least free stack each of the fan's two tasks has
   had since boot, in bytes.
-- Nothing changes for a fan that is never sent a list.
+- Apart from list= and hwm=, nothing changes for a fan that is never
+  sent a list.
+
+Known limit: 0.9.22 keeps a catalog of at most 32 clip names. On a fan
+with 33 clips on the card, #HLFD answered n=0 and #HLFS gave idx=0 while
+the 33rd file played, so #HLFG<n> and #HLFD are no use with more than 32
+clips. #HLFT, clip lists, #HLFN / #HLFR and loop all still play every clip
+on the card. 0.9.23 (not yet released) drops the 32-name catalog.
 
 The commands are #HLFH (start), #HLFF (stop) and #HLFI (ask):
 docs/SERIAL_COMMANDS.md, "Clip lists".
 
-This image also has 0.9.21's changes, not yet run on a fan either:
+This image also has 0.9.21's changes, run on a fan in 0.9.22:
 
 - After a restart, the fan tells the WCB that last sent it a command that
-  it restarted, and why ("[fan] restarted (rst=N)").
+  it restarted, and why ("[fan] restarted (rst=N)"). Seen twice, in one
+  session before the lists, while the droid ran a test build of DroidNet
+  Signal Booster: the fan's ESP restarted on a brownout (rst=9) 26 s and
+  56 s after power-up, and the controller kept playing. Not seen again:
+  every later boot was a power-up (rst=1), and no restart came during a
+  list. A 5 s power cut gave one boot line and no restart report.
 - It starts no maintenance join in its first 20 s after a boot. An earlier
-  request waits, and the fan says so.
+  request waits, and the fan says so. On a fan: five Syncs asked for 5 s
+  after power-up each waited, then finished on the first try.
 - A maintenance session that #HLZX started goes back to the mesh by itself
   when nothing connects within 2 minutes, or nothing new connects for 10
   minutes. Start the update soon after the fan answers. A session started
-  with power cycles or from the console waits for you.
+  with power cycles or from the console waits for you. On a fan: the
+  2-minute return, twice, and a 29-minute Sync that kept its session; the
+  10-minute return is untried.
 
 ## Updating over Wi-Fi
 

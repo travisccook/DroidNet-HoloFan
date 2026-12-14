@@ -3,7 +3,7 @@
   "version": "0.9.22",
   "built_from_commit": "38337dd",
   "toolchain": "firmware/holofan/build.sh (ESP-IDF 11edebdbbe, release/v5.4)",
-  "tested_on_hardware": false,
+  "tested_on_hardware": true,
   "ota_requires": "a WCB switched on and in range (the new image must receive a mesh frame within 30 s of booting, or it rolls back)",
   "ota": {
     "method": "POST",
