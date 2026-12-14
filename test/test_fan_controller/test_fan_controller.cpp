@@ -436,11 +436,13 @@ void test_play_index_out_of_range() {
 // Review 2026-12 (second): right after a listing of ours, with no answer from
 // the MCU since, a read whose first clip is not the one the last clean read
 // began with is not trusted (it may begin with the rest of that listing):
-// badindex. Review 2026-12 (fourth): #HLFG asks get_playinfo first there, so
-// that takes an MCU that does not answer it; after an answer (the next
-// PlayInfo poll, or that get_playinfo) the read starts clean and plays.
-// (On a fan the card changes only in a clip lease, whose refresh asks
-// get_playinfo first, or with the power off.)
+// badindex. Review 2026-12 (fourth): #HLFG asks get_playinfo first there.
+// Review 2026-12 (fifth): its answer lifts only the wait, and the read is
+// still checked against the first clip known, so such a card gives badindex
+// after an answer too. After the next PlayInfo poll (nothing owed) the read
+// starts clean and plays. On a fan the card changes only in a clip lease
+// (or with the power off), and the refresh at the lease's end takes the new
+// first clip: #HLFG right after it plays at once.
 void test_play_index_reads_the_listing_each_time() {
   fan->begin(0);
   mcu->list = "10-A.bin\n11-B.bin\n12-C.bin\n";
@@ -453,9 +455,21 @@ void test_play_index_reads_the_listing_each_time() {
   run(CmdType::PLAY_INDEX, 2, POLL_MS);
   TEST_ASSERT_EQUAL_STRING("t 11-B.bin\n", mcu->last().c_str());
   TEST_ASSERT_EQUAL(4, fan->clipCount());            // the count is the last refresh's
-  mcu->list = "20-D.bin\n21-E.bin\n";
+  mcu->list = "20-D.bin\n21-E.bin\n";                // no lease: a fan never sees this
+  n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 2, POLL_MS);
+  TEST_ASSERT_EQUAL_STRING("get_playinfo\n", mcu->lines[n].c_str());   // answered
+  TEST_ASSERT_EQUAL_STRING("", playsSince(n).c_str());
+  TEST_ASSERT_EQUAL_STRING("badindex", fan->status().err);
+  fan->beginLease();                                 // an upload
+  mcu->list = "30-F.bin\n31-G.bin\n";
+  fan->endLease(true);
+  run(CmdType::CATALOG_REFRESH, 0, POLL_MS);         // the one queued at the lease's end
+  TEST_ASSERT_EQUAL(2, fan->clipCount());
+  n = mcu->lines.size();
   run(CmdType::PLAY_INDEX, 2, POLL_MS);              // at once: get_playinfo, answered, then the read
-  TEST_ASSERT_EQUAL_STRING("t 21-E.bin\n", mcu->last().c_str());
+  TEST_ASSERT_EQUAL_STRING("get_playinfo\n", mcu->lines[n].c_str());
+  TEST_ASSERT_EQUAL_STRING("t 31-G.bin\n", playsSince(n).c_str());
   TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
 }
 
@@ -1605,6 +1619,107 @@ void test_ready_then_play_slot_asks_instead_of_waiting() {
   TEST_ASSERT_EQUAL(4, idxWhilePlaying("05-Name.bin", 2 * POLL_MS));
 }
 
+// Review 2026-12 (fifth): that answer may also come during a pause inside
+// the listing before, with the rest printed after it (the untried premise
+// failing): the rest then begins the read. Taken as clean, that read played
+// the 55th clip for #HLFG5 and showed idx=21 for #HLFT70, and its first clip
+// (the 51st) became the card's, so a later read that began there passed too.
+// The answer lifts only the wait: the read is still checked against the
+// card's first clip known, and with none known it does not count.
+static void assertRightClipOrBadindex(size_t from, const char* want);
+
+class EarlyAnswerMcu : public FakeMcu {
+ public:
+  int transact(const char* line, const char* needle, uint32_t timeoutMs, char* reply, size_t size) override {
+    if (strcmp(line, "get_playinfo\n") != 0 || listRest.empty())
+      return FakeMcu::transact(line, needle, timeoutMs, reply, size);
+    drain();
+    lines.push_back(line);
+    snprintf(reply, size, "%s", playinfo.c_str());   // answered in the pause ...
+    rx += (uint32_t)strlen(reply);
+    restWait = 0;                                    // ... and the rest follows at once
+    return (int)strlen(reply);
+  }
+};
+
+// The tests' mcu and fan, on another fake.
+static void useMcu(FakeMcu* m) {
+  delete fan;
+  delete mcu;
+  mcu = m;
+  fan = new FanController(*mcu);
+}
+
+// READY's listing read ends at a 600 ms pause after the 50th clip (it began
+// at the first clip, so that is known); no later listing pauses.
+static void earlyAnswerAfterReady() {
+  useMcu(new EarlyAnswerMcu());
+  mcu->streamChunks = true;
+  mcu->list = longListing(80);
+  mcu->listGapAt = 50 * 20;
+  mcu->listGapMs = 600;
+  mcu->playinfo = "PlayInfo \"02-LongClipName.bin\" playing 1 24\n";
+  fan->begin(0);
+  mcu->listGapAt = 0;
+}
+
+void test_an_answer_during_a_pause_never_plays_a_wrong_clip() {
+  earlyAnswerAfterReady();
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 5);
+  TEST_ASSERT_EQUAL_STRING("get_playinfo\n", mcu->lines[n].c_str());   // asked first: answered
+  TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[n + 1].c_str());          // no wait before the "s"
+  TEST_ASSERT_FALSE(mcu->settledAfter(n));
+  assertRightClipOrBadindex(n, "t 04-LongClipName.bin\n");
+}
+
+void test_an_answer_during_a_pause_never_shows_a_wrong_idx() {
+  earlyAnswerAfterReady();
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_SLOT, 70);
+  TEST_ASSERT_EQUAL_STRING("get_playinfo\n", mcu->lines[n].c_str());
+  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", playsSince(n).c_str());
+  const int idx = idxWhilePlaying("70-LongClipName.bin", POLL_MS);
+  TEST_ASSERT_TRUE_MESSAGE(idx == 0 || idx == 71, std::to_string(idx).c_str());
+  // The read's first clip (the 51st) did not become the card's: a later read
+  // that begins there (another reader's rest) is not taken as one that
+  // begins at the first clip.
+  mcu->listRest = mcu->list.substr(50 * 20);
+  mcu->restWait = 0;
+  mcu->rx += 1000;
+  n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 2, POLL_MS);
+  assertRightClipOrBadindex(n, "t 01-LongClipName.bin\n");
+}
+
+// With no first clip known there is nothing to check the read by. Here
+// READY's read ends inside the first clip's line (a pause after "DCIM recv
+// file list\n0"), so it held no whole clip name, and the MCU answers #HLFG's
+// ask in that pause: the read begins with "0-LongClipName.bin", the cut
+// line's tail, which reads as a clip name too. Taken as clean, #HLFG1 sent
+// "t 0-LongClipName.bin", a clip the card does not have. It gives badindex,
+// as after the 1 s wait, and plays once the next PlayInfo poll has left
+// nothing owed.
+void test_an_answer_during_a_pause_with_no_first_clip_known_plays_no_wrong_clip() {
+  useMcu(new EarlyAnswerMcu());
+  mcu->streamChunks = true;
+  mcu->list = "DCIM recv file list\n" + longListing(80);
+  mcu->listGapAt = 21;
+  mcu->listGapMs = 600;
+  mcu->playinfo = "PlayInfo \"02-LongClipName.bin\" playing 1 24\n";
+  fan->begin(0);
+  mcu->listGapAt = 0;
+  TEST_ASSERT_EQUAL(0, fan->clipCount());            // READY's read held no clip name
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 1);
+  TEST_ASSERT_EQUAL_STRING("get_playinfo\n", mcu->lines[n].c_str());
+  assertRightClipOrBadindex(n, "t 00-LongClipName.bin\n");
+  fan->poll(POLL_MS);
+  n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 1, POLL_MS);
+  TEST_ASSERT_EQUAL_STRING("t 00-LongClipName.bin\n", playsSince(n).c_str());
+}
+
 // Review 2026-12 (fourth): a clip a first read found plays at once even
 // when that read did not begin at the card's first clip: #HLFT plays by
 // name, as up to 0.9.22, and only idx= needs the place, which stays 0 until
@@ -2559,6 +2674,9 @@ int main(int, char**) {
   RUN_TEST(test_a_listing_read_after_one_that_may_have_been_cut_settles_first);
   RUN_TEST(test_a_clean_listing_is_read_once_with_no_wait);
   RUN_TEST(test_ready_then_play_slot_asks_instead_of_waiting);
+  RUN_TEST(test_an_answer_during_a_pause_never_plays_a_wrong_clip);
+  RUN_TEST(test_an_answer_during_a_pause_never_shows_a_wrong_idx);
+  RUN_TEST(test_an_answer_during_a_pause_with_no_first_clip_known_plays_no_wrong_clip);
   RUN_TEST(test_play_slot_plays_what_a_read_past_the_first_clip_found_at_once);
   RUN_TEST(test_play_slot_reads_again_when_it_found_the_read_first_clip);
   RUN_TEST(test_play_index_reads_again_when_a_read_begins_past_the_first_clip);

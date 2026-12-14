@@ -707,10 +707,23 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
   // before their "s" (listing()), which made a clip start at least 1 s later
   // than in 0.9.22. An answer that parses shows that the MCU has printed what
   // came before (it answers a line only then: untried on a fan, as for
-  // CATALOG_REFRESH below) and makes their read clean. listing() still waits
-  // when it gets none. Asked before the clip-change bookkeeping below, so a
+  // CATALOG_REFRESH below), so no wait. listing() still waits when it gets
+  // none. Review 2026-12 (fifth): that answer lifts only the wait, and the
+  // read counts as it would after the wait: only if its first clip is the
+  // card's first clip known (trustRead). Should the premise fail (an answer
+  // during a pause in the listing, the rest printed after it), the rest
+  // begins the read; taken as clean, it gave a wrong nth, a wrong idx= and a
+  // wrong first clip. A read that begins at the first clip counts all the
+  // same, so the answered path is as fast. With no first clip known (after a
+  // clip lease whose refresh got no answer, or a READY read that held no
+  // whole clip name) there is nothing to check by: #HLFG gives badindex, as
+  // after the wait, until a read with nothing owed (after the next PlayInfo
+  // poll) starts clean. Asked before the clip-change bookkeeping below, so a
   // clip change nobody asked for that this read shows is still reported.
-  if (listOwed_ && ((c.type == CmdType::PLAY_INDEX && c.param >= 1) || c.type == CmdType::PLAY_SLOT)) refreshPlay();
+  if (listOwed_ && ((c.type == CmdType::PLAY_INDEX && c.param >= 1) || c.type == CmdType::PLAY_SLOT)) {
+    refreshPlay();
+    answeredSinceList_ = false;
+  }
   char num[12];
   snprintf(num, sizeof(num), "%d", c.param);
   bool playback = false;
