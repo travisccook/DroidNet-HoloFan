@@ -142,4 +142,32 @@ int formatCatalog(const Catalog& c, char* out, size_t outSize) {
   return n;
 }
 
+void CatalogLine::add(const char* name) {
+  count_++;
+  if (full_ || !name) return;
+  const size_t room = sizeof(names_) - len_;
+  const int m = snprintf(names_ + len_, room, " %d=%s", count_, name);
+  if (m < 0 || (size_t)m >= room) {     // the shortest head leaves no room for it, so no longer one will
+    names_[len_] = '\0';
+    full_ = true;
+    return;
+  }
+  len_ += (size_t)m;
+}
+
+int CatalogLine::format(char* out, size_t outSize) const {
+  if (outSize == 0) return 0;
+  const size_t limit = outSize - 1 < REPLY_MAX ? outSize - 1 : REPLY_MAX;
+  const int h = snprintf(out, outSize, "#HL:FANDCIM n=%d", count_);
+  if (h < 0 || (size_t)h > limit) { out[0] = '\0'; return 0; }
+  size_t keep = len_;
+  if ((size_t)h + keep > limit) {       // a wider n= or a smaller out: whole entries only
+    keep = limit - (size_t)h;
+    while (keep > 0 && names_[keep] != ' ') keep--;   // names hold no space (isClipName): ' ' starts an entry
+  }
+  memcpy(out + h, names_, keep);
+  out[(size_t)h + keep] = '\0';
+  return h + (int)keep;
+}
+
 } // namespace holofan

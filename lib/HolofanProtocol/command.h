@@ -44,5 +44,27 @@ int formatStatus(const Status& s, char* out, size_t outSize);
 // out. Returns the length.
 int formatCatalog(const Catalog& c, char* out, size_t outSize);
 
+// #HLFD (0.9.23): "#HL:FANDCIM n=<count> 1=<name> 2=<name> ...", built while
+// the "s" listing streams in, one name at a time in listing order, so no
+// list of names is kept. n counts every name added (no cap); the names
+// follow from 1 on while the whole line fits one mesh command (REPLY_MAX)
+// and the rest are left off the end, whole: the line formatCatalog gave.
+class CatalogLine {
+ public:
+  void add(const char* name);                         // a clip name (isClipName: no space in it)
+  int  count() const { return count_; }
+  // The line into out, cut to outSize - 1 when that is under REPLY_MAX.
+  // Returns its length; 0 (and "") if even "#HL:FANDCIM n=<count>" does not fit.
+  int  format(char* out, size_t outSize) const;
+  static void addThunk(void* ctx, const char* name) { static_cast<CatalogLine*>(ctx)->add(name); }
+
+ private:
+  static constexpr size_t HEAD_MIN = 15;              // "#HL:FANDCIM n=0"
+  char   names_[REPLY_MAX - HEAD_MIN + 1] = {0};      // " 1=<name> 2=<name> ..."
+  size_t len_ = 0;
+  int    count_ = 0;
+  bool   full_ = false;                               // a name did not fit: no later one is added
+};
+
 } // namespace holofan
 #endif

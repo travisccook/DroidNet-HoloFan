@@ -2,6 +2,8 @@
 #include "command.h"
 #include <stdio.h>
 #include <string.h>
+#include <string>
+#include <vector>
 
 using namespace holofan;
 
@@ -71,35 +73,84 @@ void test_status_too_small_buffer() {
   TEST_ASSERT_EQUAL(-1, formatStatus(s, out, sizeof(out)));
 }
 
+// #HLFD (0.9.23): the line is built as the listing streams in; n= counts
+// every name, with no cap, and the names from 1 on follow while they fit.
+static std::string lineOf(const std::vector<std::string>& names, size_t outSize = REPLY_MAX + 1) {
+  CatalogLine c;
+  for (const auto& n : names) c.add(n.c_str());
+  std::vector<char> out(outSize + 1, 'X');
+  int len = c.format(out.data(), outSize);
+  TEST_ASSERT_EQUAL((int)names.size(), c.count());
+  TEST_ASSERT_EQUAL((int)strlen(out.data()), len);
+  return std::string(out.data());
+}
+
+// What #HLFD always meant: "#HL:FANDCIM n=<count>", then " k=<name>" from
+// k = 1 on while the whole line fits `limit`; "" if the head does not.
+static std::string reference(const std::vector<std::string>& names, size_t limit) {
+  std::string out = "#HL:FANDCIM n=" + std::to_string(names.size());
+  if (out.size() > limit) return "";
+  for (size_t i = 0; i < names.size(); i++) {
+    std::string item = " " + std::to_string(i + 1) + "=" + names[i];
+    if (out.size() + item.size() > limit) break;
+    out += item;
+  }
+  return out;
+}
+
+static std::vector<std::string> clipNames(int count, size_t len) {
+  std::vector<std::string> v;
+  for (int i = 0; i < count; i++) {
+    char head[16];
+    snprintf(head, sizeof(head), "%02d-%d", i % 100, i);
+    std::string n = head;
+    while (n.size() + 4 < len) n += 'x';
+    v.push_back(n + ".bin");
+  }
+  return v;
+}
+
 void test_catalog_line() {
-  Catalog c;
-  c.count = 2;
-  strcpy(c.entries[0].name, "02-Name.bin");
-  strcpy(c.entries[1].name, "03-Name.bin");
-  char out[200];
-  formatCatalog(c, out, sizeof(out));
-  TEST_ASSERT_EQUAL_STRING("#HL:FANDCIM n=2 1=02-Name.bin 2=03-Name.bin", out);
+  TEST_ASSERT_EQUAL_STRING("#HL:FANDCIM n=2 1=02-Name.bin 2=03-Name.bin", lineOf({"02-Name.bin", "03-Name.bin"}).c_str());
 }
 
 void test_catalog_empty() {
-  Catalog c;
-  char out[200];
-  formatCatalog(c, out, sizeof(out));
-  TEST_ASSERT_EQUAL_STRING("#HL:FANDCIM n=0", out);
+  TEST_ASSERT_EQUAL_STRING("#HL:FANDCIM n=0", lineOf({}).c_str());
 }
 
-// 32 clips never fit: the line stops at the last whole entry, n stays the full count.
-void test_catalog_truncates_to_one_mesh_command() {
-  Catalog c;
-  c.count = CATALOG_MAX;
-  for (int i = 0; i < CATALOG_MAX; ++i) snprintf(c.entries[i].name, sizeof(c.entries[i].name), "%02d-Clip.bin", i + 2);
-  char out[400];
-  int n = formatCatalog(c, out, sizeof(out));
-  TEST_ASSERT_LESS_OR_EQUAL((int)REPLY_MAX, n);
-  TEST_ASSERT_EQUAL((int)strlen(out), n);
-  TEST_ASSERT_EQUAL_STRING_LEN("#HL:FANDCIM n=32 1=02-Clip.bin", out, 30);
-  const char* last = strrchr(out, ' ');
-  TEST_ASSERT_NOT_NULL(strstr(last, "-Clip.bin"));   // no half entry at the end
+// Past the old 32-name catalog: n is the true count, the line one mesh command.
+void test_catalog_line_counts_every_clip() {
+  std::string l = lineOf(clipNames(40, 11));
+  TEST_ASSERT_LESS_OR_EQUAL((int)REPLY_MAX, (int)l.size());
+  TEST_ASSERT_EQUAL_STRING_LEN("#HL:FANDCIM n=40 1=00-0xxx.bin 2=01-1xxx.bin", l.c_str(), 44);
+  TEST_ASSERT_NOT_NULL(strstr(strrchr(l.c_str(), ' '), "x.bin"));   // no half entry at the end
+  TEST_ASSERT_EQUAL_STRING_LEN("#HL:FANDCIM n=1000 1=", lineOf(clipNames(1000, 12)).c_str(), 21);
+}
+
+// The same line as before for every count and name length, whatever the
+// width of n= (9 to 10, 99 to 100, 999 to 1000 clips) or of the buffer.
+void test_catalog_line_matches_the_old_rule() {
+  const int counts[] = {0, 1, 2, 8, 9, 10, 11, 31, 32, 33, 40, 99, 100, 101, 999, 1000, 1001, 5000};
+  const size_t lens[] = {5, 11, 12, 18, 19, 30, 63};
+  for (int c : counts)
+    for (size_t len : lens) {
+      std::vector<std::string> names = clipNames(c, len);
+      char what[48];
+      snprintf(what, sizeof(what), "count %d, names of %u", c, (unsigned)len);
+      TEST_ASSERT_EQUAL_STRING_MESSAGE(reference(names, REPLY_MAX).c_str(), lineOf(names).c_str(), what);
+      TEST_ASSERT_EQUAL_STRING_MESSAGE(reference(names, 59).c_str(), lineOf(names, 60).c_str(), what);
+      TEST_ASSERT_EQUAL_STRING_MESSAGE(reference(names, REPLY_MAX).c_str(), lineOf(names, 400).c_str(), what);
+    }
+}
+
+// A head that does not fit gives an empty line, as before.
+void test_catalog_line_head_too_long_for_the_buffer() {
+  CatalogLine c;
+  c.add("02-Name.bin");
+  char out[10];
+  TEST_ASSERT_EQUAL(0, c.format(out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("", out);
+  TEST_ASSERT_EQUAL(0, c.format(out, 0));
 }
 
 int main(int, char**) {
@@ -112,6 +163,8 @@ int main(int, char**) {
   RUN_TEST(test_status_too_small_buffer);
   RUN_TEST(test_catalog_line);
   RUN_TEST(test_catalog_empty);
-  RUN_TEST(test_catalog_truncates_to_one_mesh_command);
+  RUN_TEST(test_catalog_line_counts_every_clip);
+  RUN_TEST(test_catalog_line_matches_the_old_rule);
+  RUN_TEST(test_catalog_line_head_too_long_for_the_buffer);
   return UNITY_END();
 }
