@@ -1,6 +1,6 @@
 # HoloFan firmware release
 
-Version 0.9.23, built from commit ed51571 with firmware/holofan/build.sh (ESP-IDF 11edebdbbe, release/v5.4).
+Version 0.9.23, built from commit 57a0dc7 with firmware/holofan/build.sh (ESP-IDF 11edebdbbe, release/v5.4).
 Not yet run on a fan: it has passed the native tests and builds, nothing
 more. The last image whose results on a fan are written down here is
 0.9.20 (commit 3c7af72); 0.9.22's are not yet.
@@ -22,11 +22,30 @@ Not yet run on a fan.
 - #HLFS idx= shows the clip's place on the card past the 32nd clip too.
 - #HLFD's n= is the true number of clips on the card. As many names as
   fit one mesh line follow it.
-- When #HLFT finds no clip with that slot, the fan reads the listing once
-  more before it says err=noslot. #HLFG does the same before badindex.
-  So these errors come a few seconds after the command: about 2 s, plus
-  the time the card's listing takes to read.
-- The fan keeps about 5.7 KB more RAM free.
+- A place on the card (#HLFG's n, idx=, #HLFD's n=) counts only from a
+  read of the listing that begins at the card's first clip. Should the
+  MCU pause partway through its listing, the rest of it comes first in
+  the fan's next read, which would count from a clip further down. When
+  the fan cannot be sure a read began at the first clip, #HLFG plays
+  nothing (err=badindex) rather than another clip, and #HLFT still plays
+  its clip, with idx=0. The check takes it that the MCU answers a
+  question only once it has finished printing the listing before it: not
+  yet tried.
+- When the first read of the listing lacks the clip, or does not begin at
+  the card's first clip, #HLFT and #HLFG read the listing once more. So
+  err=noslot and badindex come about 2.4 s after the command, plus the
+  time two reads of the card's listing take.
+- A listing read that follows another one before the MCU has answered
+  anything in between (#HLFC then #HLFG at once, for example) first waits
+  until the MCU has been quiet for 1 s. If it is still printing after
+  3 s, nothing is sent and #HLFS shows err=timeout.
+- #HLFC, and the fan's read of the card at the end of an upload, first
+  ask the MCU what is playing (a second time if it does not answer). When
+  their read of the listing cannot be trusted, #HLFD keeps n= and the
+  names from before, and #HLFS shows err=timeout.
+- When the MCU sends no listing at all, #HLFG gives err=timeout (up to
+  0.9.22 an empty card gave badindex).
+- The fan keeps about 5.6 KB more RAM free.
 - In maintenance mode, the clip list (GET /api/clips) still stops at
   about 100 names.
 - Everything else works as in 0.9.22.

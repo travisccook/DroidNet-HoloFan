@@ -1,7 +1,7 @@
 {
   "node": "HoloFan",
   "version": "0.9.23",
-  "built_from_commit": "ed51571",
+  "built_from_commit": "57a0dc7",
   "toolchain": "firmware/holofan/build.sh (ESP-IDF 11edebdbbe, release/v5.4)",
   "tested_on_hardware": false,
   "ota_requires": "a WCB switched on and in range (the new image must receive a mesh frame within 30 s of booting, or it rolls back)",
@@ -13,8 +13,8 @@
   "files": {
     "ota": {
       "file": "holofan.bin",
-      "size": 846640,
-      "sha256": "8f462c3e00175a52eddb4bd0491bad95e050abbd589be6907dd07a7cd6ed4897"
+      "size": 847936,
+      "sha256": "1cbfd1a28836a02863bd004cb1458069185b3a0c282fc57909976f2556a4d2a4"
     }
   }
 }
