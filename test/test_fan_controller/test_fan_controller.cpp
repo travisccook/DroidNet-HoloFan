@@ -2070,6 +2070,50 @@ void test_ready_from_a_parsed_answer_reads_a_clean_listing() {
   TEST_ASSERT_EQUAL_STRING("none", f.status().err);
 }
 
+// Review 2026-12 (fourth): no test covered the lease lines of the listing
+// check. A clip lease (an upload here) may give the card a new first clip,
+// so endLease(true) forgets the one known. Here the lease put 01-New.bin
+// first; the MCU answers neither get_playinfo before the refresh (it is
+// paused in another reader's listing, whose rest from the old first clip
+// then begins the refresh's read). Checked against the old first clip, that
+// read passed and showed idx=1 for 02-Name.bin, whose place is now 2.
+void test_a_lease_that_changed_the_card_forgets_its_first_clip() {
+  mcu->streamChunks = true;
+  fan->begin(0);
+  fan->poll(POLL_MS);
+  fan->beginLease();
+  mcu->list = "01-New.bin\n02-Name.bin\n03-Name.bin\n04-Name.bin\n05-Name.bin\n";
+  fan->endLease(true);
+  mcu->listRest = "02-Name.bin\n03-Name.bin\n04-Name.bin\n05-Name.bin\n";   // the old listing, from its first clip
+  mcu->restWait = 2300;                              // past both get_playinfo and the wait before the "s"
+  mcu->rx += 100;                                    // what that reader had from the MCU
+  run(CmdType::CATALOG_REFRESH, 0, POLL_MS);
+  TEST_ASSERT_EQUAL_STRING("timeout", fan->status().err);
+  TEST_ASSERT_EQUAL(0, fan->status().fileIndex);     // never 1
+  TEST_ASSERT_EQUAL(4, fan->clipCount());            // the count from before the lease
+}
+
+// beginLease: the lease talks to the MCU itself, and may list the card; it
+// may leave a listing still printing that rxCount() does not show (here the
+// rest of the lease's own listing, from the 41st clip, comes after the
+// wait). So the listing read after a lease asks get_playinfo first, and is
+// clean only after an answer: an MCU that answers nothing gets its first
+// clip checked against the card's.
+void test_a_listing_read_after_a_lease_is_not_clean_without_an_answer() {
+  mcu->streamChunks = true;
+  mcu->list = longListing(80);
+  fan->begin(0);
+  fan->poll(POLL_MS);                                // answered: nothing owed, clean
+  fan->beginLease();
+  fan->endLease(false);                              // a lease that changed nothing (a listing)
+  mcu->listRest = mcu->list.substr(40 * 20);
+  mcu->restWait = 1700;                              // past the get_playinfo, its settle and the wait
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 2, POLL_MS);
+  TEST_ASSERT_EQUAL_STRING("get_playinfo\n", mcu->lines[n].c_str());   // asked first: no answer
+  assertRightClipOrBadindex(n, "t 01-LongClipName.bin\n");
+}
+
 void test_refresh_after_a_lease_takes_the_card_new_first_clip() {
   fan->begin(0);
   fan->beginLease();
@@ -2536,6 +2580,8 @@ int main(int, char**) {
   RUN_TEST(test_ready_from_an_unparsed_reply_reads_no_clean_listing);
   RUN_TEST(test_ready_at_a_nomcu_retry_from_an_unparsed_reply_reads_no_clean_listing);
   RUN_TEST(test_ready_from_a_parsed_answer_reads_a_clean_listing);
+  RUN_TEST(test_a_lease_that_changed_the_card_forgets_its_first_clip);
+  RUN_TEST(test_a_listing_read_after_a_lease_is_not_clean_without_an_answer);
   RUN_TEST(test_refresh_after_a_lease_takes_the_card_new_first_clip);
   RUN_TEST(test_refresh_after_a_lease_asks_again_when_the_mcu_is_silent);
   RUN_TEST(test_a_clip_named_playinfo_is_no_answer);
