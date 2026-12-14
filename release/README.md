@@ -1,8 +1,9 @@
 # HoloFan firmware release
 
-Version 0.9.22, built from commit 38337dd with firmware/holofan/build.sh (ESP-IDF 11edebdbbe, release/v5.4).
+Version 0.9.23, built from commit ed51571 with firmware/holofan/build.sh (ESP-IDF 11edebdbbe, release/v5.4).
 Not yet run on a fan: it has passed the native tests and builds, nothing
-more. The last image that ran on a fan is 0.9.20 (commit 3c7af72).
+more. The last image whose results on a fan are written down here is
+0.9.20 (commit 3c7af72); 0.9.22's are not yet.
 
     manifest.json    version, commit, and each file's name, size and SHA-256
     holofan.bin      the application image: the one to send over Wi-Fi
@@ -10,9 +11,31 @@ more. The last image that ran on a fan is 0.9.20 (commit 3c7af72).
 manifest.json is the file for a program to read: it names the OTA image
 (files.ota.file) and gives its size and SHA-256 to check before sending.
 
-## What's new in 0.9.22
+## What's new in 0.9.23
 
 Not yet run on a fan.
+
+- The fan no longer keeps a list of 32 clip names. It reads the card's
+  listing each time it needs a name.
+- #HLFG<n> plays the nth clip for any n the card has (1-999). Up to
+  0.9.22 it stopped at 32.
+- #HLFS idx= shows the clip's place on the card past the 32nd clip too.
+- #HLFD's n= is the true number of clips on the card. As many names as
+  fit one mesh line follow it.
+- When #HLFT finds no clip with that slot, the fan reads the listing once
+  more before it says err=noslot. #HLFG does the same before badindex.
+  So these errors come a few seconds after the command: about 2 s, plus
+  the time the card's listing takes to read.
+- The fan keeps about 5.7 KB more RAM free.
+- In maintenance mode, the clip list (GET /api/clips) still stops at
+  about 100 names.
+- Everything else works as in 0.9.22.
+
+The details are in docs/SERIAL_COMMANDS.md (#HLFG, #HLFT, #HLFS, #HLFD).
+
+## What's new in 0.9.22
+
+Results on a fan not yet written down here.
 
 - The fan can play a clip list by itself, when DroidNet Signal Booster
   asks it to. The list gives the slots and each clip's length. The fan
@@ -31,7 +54,7 @@ Not yet run on a fan.
 The commands are #HLFH (start), #HLFF (stop) and #HLFI (ask):
 docs/SERIAL_COMMANDS.md, "Clip lists".
 
-This image also has 0.9.21's changes, not yet run on a fan either:
+This image also has 0.9.21's changes, not yet written down as tried on a fan either:
 
 - After a restart, the fan tells the WCB that last sent it a command that
   it restarted, and why ("[fan] restarted (rst=N)").
