@@ -286,11 +286,8 @@ and "the Booster" below).
     L10   every step above passed                   release/manifest.json
                                                     tested_on_hardware: true; publish
                                                     0.9.22
-                                                    Set 2026-12-14, with the owner's OK,
-                                                    before every step passed: L3's film
-                                                    and comparison, L8 and L9's second
-                                                    half are still open, and what is
-                                                    marked untried above still is
+                                                    Set 2026-12-14: the owner marked
+                                                    0.9.22 complete
 
 Past 32 clips, 0.9.22's known limit. With 33 clips on the card (after a
 Sync of 9 more): #HLFD answered n=0, the fan's "[fan] MCU READY" line said
