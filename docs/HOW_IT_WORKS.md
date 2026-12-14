@@ -104,6 +104,21 @@ names the MCU prints within about 4.5 s of an "s", about 100 KB at the
 link's 230400 baud (how fast the MCU lists a large card is not measured).
 The catalog refresh still waits that 1 s of quiet after a listing over 1 KB,
 and #HLFT / #HLFG wait for it before they read the listing a second time.
+A read ends at a quiet window (350 ms, the second read's 1 s), and a pause
+inside the listing would end it early: the rest of that listing then comes
+first in the next read, which counts places from a clip further down. So a
+place (#HLFG's nth, idx=, the refresh's count) counts only from a read that
+begins at the card's first clip: one that starts after the MCU has answered
+get_playinfo or get_setting with nothing from it since (it answers a line
+only once it has printed what came before), or whose first clip name is
+the one such a read began with. #HLFG reads again when it is not, and gives
+badindex rather than another clip; #HLFT plays the clip it found with
+idx=0; the refresh keeps the count and line it had (err=timeout); #HLFC
+and the refresh at the end of an upload ask get_playinfo first. A listing
+read that follows another with no answer between waits for 1 s of quiet
+first. Counting stops where a read's first clip name comes again: that is
+the next listing (a card's clip names are unique). (0.9.23: host-tested; not yet tried on a fan; whether the MCU ever
+pauses inside its listing is untried.)
 Maintenance mode still reads the listing into 4 KB: GET /api/clips,
 DELETE's lookup and the uploads' exists check see about 100 names
 (docs/MAINTENANCE_API.md), and the console's raw "mcu s" (and #HLFX s)
@@ -373,12 +388,15 @@ before lists); a change's reads put 1 KB reply buffers on it, as the
 PlayInfo poll always has. `#HLFQ` reports both tasks' stack high-water marks
 (hwm=) so they can be checked on a fan; not yet measured.
 
-The 0.9.23 build has 5,712 bytes less static RAM than 0.9.22 (.bss 41,376
+The 0.9.23 build has 5,632 bytes less static RAM than 0.9.22 (.bss 41,456
 bytes instead of 47,088; the heap grows by as much): the fan no longer keeps
 three copies of a 32-name catalog, only the clip count, one clip's name and
-place, and #HLFD's 188-byte line (kept twice: by the controller and for the
-mesh task). .dram0.data, IRAM and the .noinit records did not
-move. Its image is 846,640 bytes. The catalog refresh no longer puts a 1 KB
-reply buffer on the MCU task's stack (its frame is 368 bytes instead of
-1,136, by the compiler's stack-usage report); the PlayInfo poll and the
-settings read, each with a 1 KB buffer, are still the largest.
+place, the card's first clip name (the listing check above), and #HLFD's
+188-byte line (kept twice: by the controller and for the mesh task).
+.dram0.data, IRAM and the .noinit records did not move. Its image is
+847,536 bytes. The catalog refresh no longer puts a 1 KB reply buffer on
+the MCU task's stack (its frame is 448 bytes instead of 1,136, by the
+compiler's stack-usage report); the PlayInfo read and the settings read,
+each with a 1 KB buffer (frames of 1,344 and 1,184 bytes), are still the
+largest. #HLFC's get_playinfo runs under the command's frame (352 bytes),
+about as deep as the PlayInfo read of the restore after a clip lease.
