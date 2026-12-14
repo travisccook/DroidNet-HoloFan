@@ -453,6 +453,80 @@ void test_index_finder_restart_counts_again() {
   TEST_ASSERT_EQUAL(3, f.count());
 }
 
+// Review 2026-12 (second): a read that began with the rest of an earlier
+// listing (an "s" reply may pause longer than a read's quiet window) counts
+// places from a clip further down. Each finder keeps the first clip name it
+// read, so FanController can tell such a read from one that began at the
+// listing's first clip. Lines that are no clip name (a header, a cut-off
+// line, one too long) are passed over, as for counting.
+void test_finders_keep_the_first_clip_name() {
+  const std::string l = "DCIM recv file list\nin\n" + std::string(70, 'x') + ".bin\n02-A.bin\n03-B.bin\n";
+  IndexFinder f(2);
+  TEST_ASSERT_EQUAL_STRING("", f.first());
+  feedAll(f, l, 7);
+  TEST_ASSERT_EQUAL_STRING("02-A.bin", f.first());
+  IndexFinder g(0);
+  feedAll(g, "LongClipName.bin\n51-LongClipName.bin\n", 5);   // a read that began inside a line
+  TEST_ASSERT_EQUAL_STRING("LongClipName.bin", g.first());
+  g.restart();
+  TEST_ASSERT_EQUAL_STRING("", g.first());
+  feedAll(g, "00-First.bin\n", 64);
+  TEST_ASSERT_EQUAL_STRING("00-First.bin", g.first());
+  SlotFinder s(3);
+  s.feed(l.data(), l.size());
+  s.finish();
+  TEST_ASSERT_TRUE(s.found());
+  TEST_ASSERT_EQUAL_STRING("02-A.bin", s.first());
+  SlotFinder t(2);                                   // found at once: it is the first clip name too
+  t.feed(l.data(), l.size());
+  TEST_ASSERT_EQUAL_STRING("02-A.bin", t.first());
+  t.restart();
+  TEST_ASSERT_EQUAL_STRING("", t.first());
+  SlotFinder e("03-B.bin");
+  e.feed(l.data(), l.size());
+  e.finish();
+  TEST_ASSERT_EQUAL_STRING("02-A.bin", e.first());
+  SlotFinder none(9);
+  none.feed("hello\n", 6);
+  none.finish();
+  TEST_ASSERT_EQUAL_STRING("", none.first());        // no clip name read: a card without clips
+}
+
+// A read may hold the end of one listing and then the next listing (the MCU
+// printed the rest of a cut listing, then the one a later "s" asked for).
+// The card's clip names are unique (one folder), so the first clip name read
+// coming again is the next listing's start: the finders stop there, and do
+// not count past the card's last clip into the next listing.
+void test_finders_stop_where_the_next_listing_starts() {
+  const std::string l = "01-A.bin\n02-B.bin\n03-C.bin\nDCIM recv file list\n01-A.bin\n02-B.bin\n05-E.bin\n";
+  std::string seen;
+  IndexFinder f(5, "02-B.bin", &collectName, &seen);
+  feedAll(f, l, 4);
+  TEST_ASSERT_FALSE(f.found());                      // the card has 3 clips
+  TEST_ASSERT_EQUAL(3, f.count());
+  TEST_ASSERT_EQUAL(2, f.position());
+  TEST_ASSERT_EQUAL_STRING("01-A.bin,02-B.bin,03-C.bin,", seen.c_str());
+  IndexFinder g(4);
+  feedAll(g, l, 64);
+  TEST_ASSERT_FALSE(g.found());
+  g.restart();                                       // a restart forgets where the first listing started
+  feedAll(g, "09-X.bin\n" + l, 64);
+  TEST_ASSERT_TRUE(g.found());
+  TEST_ASSERT_EQUAL_STRING("03-C.bin", g.name());
+  SlotFinder s(5);
+  s.feed(l.data(), l.size());
+  s.finish();
+  TEST_ASSERT_FALSE(s.found());
+  SlotFinder e("05-E.bin");
+  e.feed(l.data(), l.size());
+  e.finish();
+  TEST_ASSERT_FALSE(e.found());
+  SlotFinder t(3);
+  t.feed(l.data(), l.size());
+  t.finish();
+  TEST_ASSERT_EQUAL(3, t.position());
+}
+
 // 0.9.8 review: only a raw line that can change the MCU's settings or clip
 // makes the UNPROMPTED guard forget its baseline; queries keep it.
 // 0.9.8 restore: the same streamed listing scan, for one exact name.
@@ -556,6 +630,8 @@ int main(int, char**) {
   RUN_TEST(test_index_finder_counts_finds_position_and_hands_names_on);
   RUN_TEST(test_index_finder_skips_a_line_longer_than_a_clip_name);
   RUN_TEST(test_index_finder_restart_counts_again);
+  RUN_TEST(test_finders_keep_the_first_clip_name);
+  RUN_TEST(test_finders_stop_where_the_next_listing_starts);
   RUN_TEST(test_mcu_log_keeps_mculog_lines);
   RUN_TEST(test_mcu_log_line_split_across_reads);
   RUN_TEST(test_mcu_log_drops_replies_and_noise);

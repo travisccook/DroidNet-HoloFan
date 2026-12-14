@@ -87,6 +87,12 @@ class SlotFinder {
   // (isClipName), 1-based; 0 when nothing was found (or the exact name found
   // is no clip name). #HLFS idx=.
   int position() const { return pos_; }
+  // 0.9.23: the first clip name read ("" before one), the found one at the
+  // latest: FanController tells by it a read that began at the listing's
+  // first clip from one that began with the rest of an earlier listing. That
+  // name read again is the next listing's start (a card's clip names are
+  // unique): nothing after it is looked at.
+  const char* first() const { return first_; }
   static void feedThunk(void* ctx, const char* b, size_t n) { static_cast<SlotFinder*>(ctx)->feed(b, n); }
 
  private:
@@ -100,6 +106,8 @@ class SlotFinder {
   bool found_ = false;
   int seen_ = 0;                       // clip names read so far, the found one included
   int pos_ = 0;
+  char first_[holofan::CLIP_NAME_MAX + 1] = {0};
+  bool done_ = false;                  // first_ came again: the next listing
 };
 
 // #HLFG<n> and the catalog refresh (0.9.23): the clip names (isClipName) of
@@ -123,6 +131,9 @@ class IndexFinder {
   bool found() const { return found_; }             // the nth name was read
   const char* name() const { return name_; }        // the nth name, "" until found
   int  position() const { return pos_; }            // want's position, 0 = not listed
+  // 0.9.23: the first clip name read, "" before one; read again, it is the
+  // next listing's start, and nothing after it is counted (as SlotFinder).
+  const char* first() const { return first_; }
   static void feedThunk(void* ctx, const char* b, size_t n) { static_cast<IndexFinder*>(ctx)->feed(b, n); }
 
  private:
@@ -138,6 +149,8 @@ class IndexFinder {
   bool found_ = false;
   int count_ = 0;
   int pos_ = 0;
+  char first_[holofan::CLIP_NAME_MAX + 1] = {0};
+  bool done_ = false;                  // first_ came again: the next listing
 };
 
 // #HLFH (0.9.22): SlotFinder's rule for every distinct slot of a list at
