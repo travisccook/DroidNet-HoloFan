@@ -349,7 +349,7 @@ addresses did not move).
 
 Memory and stacks. The 0.9.22 build has 952 bytes more static RAM than
 0.9.21 (the record, the list's mailbox and runner, and a ring of 4 report
-lines), none of it on the heap, and its image is 846,112 bytes of the
+lines), none of it on the heap, and its image is 846,176 bytes of the
 983,040-byte OTA slot. The list's work with the MCU runs on the MCU task,
 whose stack is 4,608 bytes (at most 3.0 KB used on the bench in 0.9.18,
 before lists); a change's reads put 1 KB reply buffers on it, as the
