@@ -272,7 +272,9 @@ class FanController {
  private:
   // `diff` (optional): the fields that changed against the baseline, when one exists.
   bool querySettings(char* diff = nullptr, size_t diffSize = 0);
-  bool recover(char* diff = nullptr, size_t diffSize = 0);
+  // Not READY: is the MCU there? True if it answered; `parsed`: with a reply
+  // that parses (get_setting, or a PlayInfo that parses), not "PlayInfo" alone.
+  bool recover(bool& parsed, char* diff = nullptr, size_t diffSize = 0);
   bool refreshPlay() { PlayInfo p; return readPlay(p, true, nullptr) >= 0; }   // the MCU answered (parsed or not)
   uint32_t timeNow() const { return clock_ ? clock_() : now_; }
   void switchBleIfDue();               // the Bluetooth switch a poll without POLL_BLE left due
@@ -331,7 +333,8 @@ class FanController {
   bool act(const char* cmd, const char* arg = nullptr);
   void setErr(const char* e);
   void updateIndex();
-  void becomeReady(uint32_t now, bool bleOk = true);
+  // parsed: READY came from a reply that parses (recover()'s `parsed`).
+  void becomeReady(uint32_t now, bool parsed, bool bleOk = true);
   static bool due(uint32_t now, uint32_t at) { return (int32_t)(now - at) >= 0; }
 
   McuLink&         link_;

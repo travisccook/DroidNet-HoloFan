@@ -1877,6 +1877,94 @@ void test_a_clip_named_playinfo_is_no_answer() {
   TEST_ASSERT_EQUAL_UINT32(0, mcu->settleQuietAfter(n - 1));   // answered: no wait
 }
 
+// Review 2026-12 (fourth): READY can also come from such a reply, through
+// recover() (get_setting silent, "PlayInfo" in the reply, nothing parsed).
+// becomeReady took the MCU as having answered all the same, so READY's
+// listing read passed as clean: its count and first clip came from a read
+// that began with the rest of the listing the MCU was printing (lead).
+// Only a READY from a reply that parses makes that read clean.
+class LeadingRestMcu : public FakeMcu {
+ public:
+  std::string lead;                    // comes first in the next "s" read, after its drain
+  int transactChunks(const char* line, uint32_t timeoutMs, void (*feed)(void* ctx, const char* b, size_t n), void* ctx,
+                     uint32_t quietMs = CHUNK_QUIET_MS) override {
+    if (!lead.empty()) { listRest = lead; restWait = 0; lead.clear(); }
+    return FakeMcu::transactChunks(line, timeoutMs, feed, ctx, quietMs);
+  }
+};
+
+static void readyFromAnUnparsedReply(LeadingRestMcu& m) {
+  m.streamChunks = true;
+  m.silentSettings = 1000;
+  m.playinfo = "05-PlayInfoDemo.bin\n06-Other.bin\n";
+  m.lead = "07-Other.bin\n08-Other.bin\n";
+}
+
+void test_ready_from_an_unparsed_reply_reads_no_clean_listing() {
+  LeadingRestMcu m;
+  FanController f(m);
+  readyFromAnUnparsedReply(m);
+  f.begin(0);
+  TEST_ASSERT_EQUAL((int)FanState::READY, (int)f.status().state);
+  TEST_ASSERT_EQUAL(0, f.clipCount());               // not 6, counted from the other listing's rest
+  TEST_ASSERT_EQUAL_STRING("timeout", f.status().err);
+  m.playinfo = "PlayInfo \"02-Name.bin\" playing 8 24\n";   // it answers now
+  f.poll(POLL_MS);
+  f.execute(Cmd(CmdType::CATALOG_REFRESH, 0), POLL_MS);
+  TEST_ASSERT_EQUAL(4, f.clipCount());
+  TEST_ASSERT_EQUAL(1, f.status().fileIndex);
+  TEST_ASSERT_EQUAL_STRING("none", f.status().err);
+}
+
+// The same READY at a NOMCU retry (poll's recover()).
+void test_ready_at_a_nomcu_retry_from_an_unparsed_reply_reads_no_clean_listing() {
+  LeadingRestMcu m;
+  FanController f(m);
+  m.alive = false;
+  f.begin(0);
+  TEST_ASSERT_EQUAL((int)FanState::NOMCU, (int)f.status().state);
+  m.alive = true;
+  readyFromAnUnparsedReply(m);
+  f.poll(NOMCU_RETRY_MS);
+  TEST_ASSERT_EQUAL((int)FanState::READY, (int)f.status().state);
+  TEST_ASSERT_EQUAL(0, f.clipCount());
+  TEST_ASSERT_EQUAL_STRING("timeout", f.status().err);
+}
+
+// A READY from a get_setting that parsed: what the MCU says between that
+// answer and READY's listing read (an "mculog:" line, read by the settle
+// after a get_playinfo it missed) leaves that read clean, as no "s" went out
+// since the answer.
+class MculogAfterAnswerMcu : public FakeMcu {
+ public:
+  std::string mculog = "mculog: sd ok\n";   // printed once get_setting has been answered
+  bool answered = false;
+  int transact(const char* line, const char* needle, uint32_t timeoutMs, char* reply, size_t size) override {
+    const int n = FakeMcu::transact(line, needle, timeoutMs, reply, size);
+    if (strcmp(line, "get_setting\n") == 0 && n > 0) answered = true;
+    return n;
+  }
+  int collect(char* buf, size_t size, uint32_t quietMs, uint32_t maxMs) override {
+    int n = FakeMcu::collect(buf, size, quietMs, maxMs);
+    if (answered && !mculog.empty()) {
+      rx += (uint32_t)mculog.size();
+      n += (int)mculog.size();
+      mculog.clear();
+    }
+    return n;
+  }
+};
+
+void test_ready_from_a_parsed_answer_reads_a_clean_listing() {
+  MculogAfterAnswerMcu m;
+  FanController f(m);
+  m.silentPlay = 1;                                  // READY's get_playinfo missed: a settle follows it
+  f.begin(0);
+  TEST_ASSERT_TRUE(m.mculog.empty());                // that settle read the line
+  TEST_ASSERT_EQUAL(4, f.clipCount());
+  TEST_ASSERT_EQUAL_STRING("none", f.status().err);
+}
+
 void test_refresh_after_a_lease_takes_the_card_new_first_clip() {
   fan->begin(0);
   fan->beginLease();
@@ -2338,6 +2426,9 @@ int main(int, char**) {
   RUN_TEST(test_play_index_when_the_wait_ends_inside_the_first_clip_name);
   RUN_TEST(test_bytes_drained_before_a_listing_read_make_it_unclean);
   RUN_TEST(test_catalog_refresh_that_begins_past_the_first_clip_keeps_the_old);
+  RUN_TEST(test_ready_from_an_unparsed_reply_reads_no_clean_listing);
+  RUN_TEST(test_ready_at_a_nomcu_retry_from_an_unparsed_reply_reads_no_clean_listing);
+  RUN_TEST(test_ready_from_a_parsed_answer_reads_a_clean_listing);
   RUN_TEST(test_refresh_after_a_lease_takes_the_card_new_first_clip);
   RUN_TEST(test_refresh_after_a_lease_asks_again_when_the_mcu_is_silent);
   RUN_TEST(test_a_clip_named_playinfo_is_no_answer);

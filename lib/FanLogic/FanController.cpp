@@ -572,7 +572,7 @@ int FanController::setVolumeChecked(int v) {
   return st_.volume;
 }
 
-void FanController::becomeReady(uint32_t now, bool bleOk) {
+void FanController::becomeReady(uint32_t now, bool parsed, bool bleOk) {
   st_.state = FanState::READY;
   misses_ = 0;
   bool first = !bootDone_;
@@ -589,7 +589,11 @@ void FanController::becomeReady(uint32_t now, bool bleOk) {
   // 0.9.23: READY comes right after an answer (begin, recover) and no "s"
   // went out since, so this listing begins at the card's first clip whatever
   // else the MCU said meanwhile: no get_playinfo and no wait before it.
-  noteAnswered();
+  // Review 2026-12 (fourth): only after an answer that parsed. A READY from
+  // "PlayInfo" alone (recover()) may come from a clip name in a listing the
+  // MCU still prints: the read is then clean only if the refreshPlay() just
+  // above parsed (readPlay notes that itself).
+  if (parsed) noteAnswered();
   refreshCatalog();
   if (first) {
     bootPlayKnown_ = playing_[0] != '\0';
@@ -610,11 +614,13 @@ void FanController::markNoLink() {
 // Not READY: is the MCU there at all? get_setting first; if it stays silent
 // a PlayInfo reply also proves it is alive (it can stop answering
 // get_setting while it plays, e.g. after the C2 rebooted under it).
-bool FanController::recover(char* diff, size_t diffSize) {
+bool FanController::recover(bool& parsed, char* diff, size_t diffSize) {
+  parsed = true;
   if (querySettings(diff, diffSize)) return true;
   tries_++;
-  if (refreshPlay()) return true;
+  if (refreshPlay()) { parsed = lastPlayParsed_; return true; }
   tries_++;
+  parsed = false;
   return false;
 }
 
@@ -623,10 +629,11 @@ void FanController::begin(uint32_t now) {
   link_.wake();
   settle(QUERY_SETTLE_QUIET_MS, QUERY_SETTLE_MAX_MS);   // let it finish the wake bytes first
   for (int i = 0; i < SETTING_TRIES - 1; i++) {
-    if (querySettings()) { becomeReady(now); return; }
+    if (querySettings()) { becomeReady(now, true); return; }
     tries_++;
   }
-  if (recover()) { becomeReady(now); return; }
+  bool parsed = false;
+  if (recover(parsed)) { becomeReady(now, parsed); return; }
   st_.state = FanState::NOMCU;
   setErr("nomcu");
   nextPoll_ = now + NOMCU_RETRY_MS;
@@ -648,9 +655,10 @@ void FanController::poll(uint32_t now, PollGate gate, void* ctx) {
     link_.wake();                                    // in case its parser holds a partial line
     settle(QUERY_SETTLE_QUIET_MS, QUERY_SETTLE_MAX_MS);
     char diff[UNPROMPTED_MAX] = {0};
-    if (recover(diff, sizeof(diff))) {
+    bool parsed = false;
+    if (recover(parsed, diff, sizeof(diff))) {
       setErr("none");
-      becomeReady(now, bleOk);
+      becomeReady(now, parsed, bleOk);
       if (diff[0]) {
         char text[UNPROMPTED_MAX];
         snprintf(text, sizeof(text), "after NOMCU: %.70s", diff);
