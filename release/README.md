@@ -1,6 +1,6 @@
 # HoloFan firmware release
 
-Version 0.9.22, built from commit 16c257c with firmware/holofan/build.sh (ESP-IDF 11edebdbbe, release/v5.4).
+Version 0.9.22, built from commit 38337dd with firmware/holofan/build.sh (ESP-IDF 11edebdbbe, release/v5.4).
 Not yet run on a fan: it has passed the native tests and builds, nothing
 more. The last image that ran on a fan is 0.9.20 (commit 3c7af72).
 
