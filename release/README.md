@@ -1,6 +1,6 @@
 # HoloFan firmware release
 
-Version 0.9.23, built from commit 57a0dc7 with firmware/holofan/build.sh (ESP-IDF 11edebdbbe, release/v5.4).
+Version 0.9.23, built from commit 453bacc with firmware/holofan/build.sh (ESP-IDF 11edebdbbe, release/v5.4).
 Not yet run on a fan: it has passed the native tests and builds, nothing
 more. The last image whose results on a fan are written down here is
 0.9.20 (commit 3c7af72); 0.9.22's are not yet.
@@ -32,17 +32,21 @@ Not yet run on a fan.
   question only once it has finished printing the listing before it: not
   yet tried.
 - When the first read of the listing lacks the clip, or does not begin at
-  the card's first clip, #HLFT and #HLFG read the listing once more. So
-  err=noslot and badindex come about 2.4 s after the command, plus the
-  time two reads of the card's listing take.
-- A listing read that follows another one before the MCU has answered
-  anything in between (#HLFC then #HLFG at once, for example) first waits
-  until the MCU has been quiet for 1 s. If it is still printing after
+  the card's first clip, #HLFG reads the listing once more; #HLFT only
+  when the first read lacks its clip (a clip it found plays at once, with
+  idx=0 when its place is not sure). So err=noslot and badindex come
+  about 2.35 s after the command, plus the time two reads of the card's
+  listing take.
+- #HLFT and #HLFG right after another read of the listing (a power-up,
+  then #HLFT; #HLFC, then #HLFG at once) first ask the MCU what is
+  playing. When it answers, the listing is read at once, so the clip
+  starts about as soon as in 0.9.22. When it does not, the fan waits
+  until the MCU has been quiet for 1 s; if it is still printing after
   3 s, nothing is sent and #HLFS shows err=timeout.
 - #HLFC, and the fan's read of the card at the end of an upload, first
   ask the MCU what is playing (a second time if it does not answer). When
   their read of the listing cannot be trusted, #HLFD keeps n= and the
-  names from before, and #HLFS shows err=timeout.
+  names from before, and #HLFS shows err=timeout and idx=0.
 - When the MCU sends no listing at all, #HLFG gives err=timeout (up to
   0.9.22 an empty card gave badindex).
 - The fan keeps about 5.6 KB more RAM free.
