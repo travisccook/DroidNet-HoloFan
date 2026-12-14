@@ -320,7 +320,9 @@ class FanController {
   void noteAnswered();
   // 0.9.23: the MCU has answered since the last "s" of ours, nothing has come
   // from it since (no one else's listing in between) and no clip lease came
-  // between: a listing read now begins at the listing's first line.
+  // between: a listing read now begins at the listing's first line. Only of
+  // what the link has read: sendListing also checks what the read's drain
+  // dropped (review 2026-12, fourth).
   bool startsClean() const { return answeredSinceList_ && link_.rxCount() == answeredRx_; }
   // 0.9.23: may the places a listing read counted (#HLFG's nth, idx=, the
   // refresh's count) be used? Only if the read began at the listing's first
@@ -401,7 +403,7 @@ class FanController {
   uint32_t answeredRx_ = 0;            // ... at this rxCount()
   bool     listOwed_ = false;          // an "s" of ours may still be printing: wait before the next
   bool     firstKnown_ = false;        // firstName_ is the card listing's first clip name ...
-  char     firstName_[holofan::CLIP_NAME_MAX + 1] = {0};   // ... ("" a card without clips)
+  char     firstName_[holofan::CLIP_NAME_MAX + 1] = {0};   // ... (never learned for a card without clips)
 };
 
 }  // namespace fanlogic

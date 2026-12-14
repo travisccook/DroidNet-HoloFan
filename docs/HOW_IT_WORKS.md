@@ -110,22 +110,27 @@ that listing then comes first in the next read, which counts places from a
 clip further down. So a place (#HLFG's nth, idx=, the refresh's count)
 counts only from a read that begins at the card's first clip: one that
 starts after the MCU has answered get_playinfo or get_setting with nothing
-from it since (taken to mean that it has printed what came before: the MCU
-answering a line only then is untried), or whose first clip name is the one
-such a read began with. After a first read that started so and ended at a
-line end before any clip, the second read counts if the wait before it
-read no clip name and ended at a line end; a clip name that wait read is
-the card's first, and the second read counts only if it begins with it.
+from it since (the bytes the read's own drain drops before its "s" count
+too; the answer is taken to mean that it has printed what came before: the
+MCU answering a line only then is untried), or whose first clip name is the
+one such a read began with. After a first read that started so and ended
+at a line end before any clip, the second read counts if the wait before
+it read no clip name and ended at a line end; a clip name that wait read
+is the card's first, and the second read counts only if it begins with it.
 #HLFG reads again when the first read does not count, and gives badindex
-rather than another clip when neither does; #HLFT then plays the clip it
-found with idx=0; the refresh keeps the count and line it had
-(err=timeout); #HLFC and the refresh at the end of an upload ask
-get_playinfo first, twice if the first gets no answer. A listing read that
-follows another with no answer between waits for 1 s of quiet first, and
-sends no "s" to an MCU still printing after 3 s. Counting stops where a
-read's first clip name comes again: that is the next listing (a card's clip
-names are unique). (0.9.23: host-tested; not yet tried on a fan; whether
-the MCU ever pauses inside its listing is untried.)
+rather than another clip when neither does; #HLFT plays the clip it found
+with idx=0 (at once when its first read found it on a whole line); the
+refresh keeps the count and line it had (err=timeout, idx=0); #HLFC and the
+refresh at the end of an upload ask get_playinfo first, twice if the first
+gets no answer. #HLFG and #HLFT right after another listing read of the
+fan's, with no answer between, ask get_playinfo first too, so an MCU that
+answers costs them no wait; only without an answer do they wait for 1 s of
+quiet, and no "s" goes to an MCU still printing after 3 s (nor does the
+refresh's wait after a listing over 1 KB count that listing as done when
+it ran to 3 s). Counting stops where a read's first clip name comes again:
+that is the next listing (a card's clip names are unique). (0.9.23:
+host-tested; not yet tried on a fan; whether the MCU ever pauses inside
+its listing is untried.)
 Maintenance mode still reads the listing into 4 KB: GET /api/clips,
 DELETE's lookup and the uploads' exists check see about 100 names
 (docs/MAINTENANCE_API.md), and the console's raw "mcu s" (and #HLFX s)
