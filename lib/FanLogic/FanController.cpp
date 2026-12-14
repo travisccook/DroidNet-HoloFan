@@ -577,6 +577,11 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       IndexFinder f(c.param);
       if (listing(&IndexFinder::feedThunk, &f) <= 0) { setErr("timeout"); return; }
       f.finish();
+      if (!f.found()) {                            // an "s" reply may go on after a gap: once more, as PLAY_SLOT
+        f.restart();
+        listing(&IndexFinder::feedThunk, &f, LIST_QUIET_MS);
+        f.finish();
+      }
       if (!f.found()) { setErr("badindex"); return; }
       learnPosition(f.name(), c.param);
       // Only "t": the MCU drops a "t" that follows "a" (switcher on) at once.
@@ -587,6 +592,14 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       SlotFinder f(c.param);
       if (listing(&SlotFinder::feedThunk, &f) <= 0) { setErr("timeout"); return; }
       f.finish();
+      // 0.9.23: an "s" reply may go on after a gap longer than the first read's
+      // quiet window: read it once more with a list start's (LIST_QUIET_MS),
+      // from its first line, before giving up (ListRunner::capture does the same).
+      if (!f.found()) {
+        f.restart();
+        listing(&SlotFinder::feedThunk, &f, LIST_QUIET_MS);
+        f.finish();
+      }
       if (!f.found()) { setErr("noslot"); return; }
       learnPosition(f.name(), f.position());
       playback = act("t", f.name());               // "t" only, as PLAY_INDEX

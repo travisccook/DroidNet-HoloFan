@@ -220,7 +220,7 @@ static std::string longListing(int names);
 
 void test_idx_past_32_from_a_streamed_listing() {
   mcu->streamChunks = true;
-  mcu->list = longListing(80);                       // 1680 bytes
+  mcu->list = longListing(80);                       // 1600 bytes
   mcu->playinfo = "PlayInfo \"79-LongClipName.bin\" playing 1 24\n";
   fan->begin(0);
   TEST_ASSERT_EQUAL(80, fan->clipCount());
@@ -1100,13 +1100,82 @@ void test_play_slot_plays_the_matching_name() {
   TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
 }
 
+// 0.9.23: a slot the first listing does not have is looked for once more
+// with a list start's longer quiet window (an "s" reply may go on after a
+// gap) before err=noslot.
 void test_play_slot_missing_is_noslot() {
   fan->begin(0);
-  size_t n = mcu->lines.size();
+  size_t n = mcu->lines.size(), q = mcu->chunkQuiet.size();
   run(CmdType::PLAY_SLOT, 9);
-  TEST_ASSERT_EQUAL_STRING("s\n", mcu->last().c_str());   // listed, nothing played
-  TEST_ASSERT_EQUAL(n + 1, mcu->lines.size());
+  TEST_ASSERT_EQUAL_STRING("s\n", mcu->last().c_str());   // listed twice, nothing played
+  TEST_ASSERT_EQUAL(n + 2, mcu->lines.size());
+  TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[n].c_str());
+  TEST_ASSERT_EQUAL(q + 2, mcu->chunkQuiet.size());
+  TEST_ASSERT_EQUAL_UINT32(CHUNK_QUIET_MS, mcu->chunkQuiet[q]);
+  TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->chunkQuiet[q + 1]);
   TEST_ASSERT_EQUAL_STRING("noslot", fan->status().err);
+}
+
+// One read when it finds the slot; none more when the MCU did not answer.
+void test_play_slot_reads_again_only_after_a_listing_without_it() {
+  fan->begin(0);
+  size_t q = mcu->chunkQuiet.size();
+  run(CmdType::PLAY_SLOT, 3);
+  TEST_ASSERT_EQUAL(q + 1, mcu->chunkQuiet.size());
+  TEST_ASSERT_EQUAL_STRING("t 03-Name.bin\n", mcu->last().c_str());
+  mcu->list = "";
+  q = mcu->chunkQuiet.size();
+  run(CmdType::PLAY_SLOT, 3);
+  TEST_ASSERT_EQUAL(q + 1, mcu->chunkQuiet.size());
+  TEST_ASSERT_EQUAL_STRING("timeout", fan->status().err);
+}
+
+// A listing over 1 KB, streamed through transactChunks, in which the MCU
+// pauses 600 ms after the 50th name: longer than a reply's quiet window
+// (350 ms), shorter than a list start's (1 s). The first read ends at the
+// pause; the second reads it all, and the clip after the pause plays.
+static void pausedListing() {
+  mcu->streamChunks = true;
+  mcu->list = longListing(80);                       // 80 x 20 = 1600 bytes
+  mcu->listGapAt = 50 * 20;
+  mcu->listGapMs = 600;
+}
+
+void test_play_slot_after_a_pause_in_a_long_listing() {
+  pausedListing();
+  fan->begin(0);
+  TEST_ASSERT_EQUAL(50, fan->clipCount());           // the refresh reads once, as before
+  size_t q = mcu->chunkQuiet.size();
+  run(CmdType::PLAY_SLOT, 70);
+  TEST_ASSERT_EQUAL(q + 2, mcu->chunkQuiet.size());
+  TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->chunkQuiet[q + 1]);
+  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", mcu->last().c_str());
+  TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[mcu->lines.size() - 2].c_str());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+  mcu->playinfo = "PlayInfo \"70-LongClipName.bin\" playing 1 24\n";
+  fan->poll(POLL_MS);
+  TEST_ASSERT_EQUAL(71, fan->status().fileIndex);   // its place from the second read
+  q = mcu->chunkQuiet.size();
+  run(CmdType::PLAY_SLOT, 40, POLL_MS);              // before the pause: one read
+  TEST_ASSERT_EQUAL(q + 1, mcu->chunkQuiet.size());
+  TEST_ASSERT_EQUAL_STRING("t 40-LongClipName.bin\n", mcu->last().c_str());
+}
+
+// #HLFG reads the listing the same way.
+void test_play_index_after_a_pause_in_a_long_listing() {
+  pausedListing();
+  fan->begin(0);
+  size_t q = mcu->chunkQuiet.size();
+  run(CmdType::PLAY_INDEX, 71);
+  TEST_ASSERT_EQUAL(q + 2, mcu->chunkQuiet.size());
+  TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->chunkQuiet[q + 1]);
+  TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", mcu->last().c_str());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+  q = mcu->chunkQuiet.size();
+  run(CmdType::PLAY_INDEX, 81);                      // past the card: both reads, then badindex
+  TEST_ASSERT_EQUAL(q + 2, mcu->chunkQuiet.size());
+  TEST_ASSERT_EQUAL_STRING("badindex", fan->status().err);
+  TEST_ASSERT_EQUAL_STRING("s\n", mcu->last().c_str());
 }
 
 void test_play_slot_reaches_past_the_catalog() {
@@ -1139,7 +1208,7 @@ static std::string longListing(int names) {
 // refresh reads through transactChunks; here McuLink's default (1 KB, then
 // the settle), which McuUart replaces with a read of the whole listing.
 void test_catalog_longer_than_the_reply_buffer_is_drained_first() {
-  mcu->list = longListing(80);                       // 1680 bytes
+  mcu->list = longListing(80);                       // 1600 bytes
   fan->begin(0);
   size_t s = mcu->indexOf("s\n");
   TEST_ASSERT_TRUE(s != (size_t)-1);
@@ -1516,6 +1585,9 @@ int main(int, char**) {
   RUN_TEST(test_play_index_past_32_and_past_1kb);
   RUN_TEST(test_play_index_without_a_listing_is_timeout);
   RUN_TEST(test_restore_learns_the_restored_clip_position);
+  RUN_TEST(test_play_slot_reads_again_only_after_a_listing_without_it);
+  RUN_TEST(test_play_slot_after_a_pause_in_a_long_listing);
+  RUN_TEST(test_play_index_after_a_pause_in_a_long_listing);
   RUN_TEST(test_play_slot_needs_the_mcu);
   RUN_TEST(test_catalog_longer_than_the_reply_buffer_is_drained_first);
   RUN_TEST(test_catalog_that_fits_is_not_settled);
