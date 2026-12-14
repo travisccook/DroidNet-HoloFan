@@ -306,8 +306,11 @@ The command must be the whole line: at most 187 characters (#HLFH, EE and
 30 entries), the longest mesh command. An odd digit count, no entry or more
 than 30, a frame count under 20 (the MCU never lists such clips,
 docs/HOW_IT_WORKS.md section 4), any other character, a space or trailing
-text make it an unknown line: silent on the mesh, logged on the fan's
-console. Trailing spaces, CR and LF are stripped first, as from every line.
+text make it an unknown line. From the mesh the fan drops it without a
+trace: no reply, nothing on its console, a list playing goes on, and the
+sender does not become the RTERM target. Typed on the console as
+`hl #HLFH...`, it prints `#HL:ERROR badcmd (<line>)`. Trailing spaces, CR
+and LF are stripped first, as from every line.
 Through a WCB the serial line is `;w16,` plus the command, up to 192
 characters; whether a WCB passes a line that long is not yet tried.
 
