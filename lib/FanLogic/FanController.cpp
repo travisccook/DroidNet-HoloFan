@@ -234,7 +234,10 @@ int FanController::sendListing(void (*feed)(void* ctx, const char* b, size_t n),
 // MCU first gets listingAgain's wait, and, as there (review 2026-12,
 // third), no "s" if it is still printing when that wait runs out: the
 // listing stays owed. A first read with nothing owed (the fan's PlayInfo
-// poll came between) goes at once, as before.
+// poll came between) goes at once, as before. #HLFG, #HLFT and #HLFC ask
+// get_playinfo before they get here (execute): an answer clears what is
+// owed, so this wait is for an MCU that did not answer (review 2026-12,
+// fourth).
 int FanController::listing(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, bool* clean) {
   if (listOwed_) {
     const uint32_t t0 = timeNow();
@@ -698,6 +701,16 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
   now_ = now;
   if (c.type == CmdType::BLUETOOTH) wantBluetooth(c.param != 0);   // remembered even while NOMCU
   if (st_.state != FanState::READY) { setErr("nomcu"); return; }
+  // Review 2026-12 (fourth): #HLFG and #HLFT right after a listing read of
+  // ours with no answer since (READY's, #HLFC's, the one at the end of an
+  // upload) ask get_playinfo first, rather than only waiting for 1 s of quiet
+  // before their "s" (listing()), which made a clip start at least 1 s later
+  // than in 0.9.22. An answer that parses shows that the MCU has printed what
+  // came before (it answers a line only then: untried on a fan, as for
+  // CATALOG_REFRESH below) and makes their read clean. listing() still waits
+  // when it gets none. Asked before the clip-change bookkeeping below, so a
+  // clip change nobody asked for that this read shows is still reported.
+  if (listOwed_ && ((c.type == CmdType::PLAY_INDEX && c.param >= 1) || c.type == CmdType::PLAY_SLOT)) refreshPlay();
   char num[12];
   snprintf(num, sizeof(num), "%d", c.param);
   bool playback = false;
@@ -761,11 +774,18 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       // 0.9.23: an "s" reply may go on after a gap longer than the first read's
       // quiet window: once the first listing has ended, read it once more with
       // a list start's (LIST_QUIET_MS), from its first line, before giving up
-      // (listingAgain; ListRunner::capture reads twice too). The same when the
-      // read did not begin at the card's first clip: the clip it found is on
-      // the card, but its place is not the one counted.
+      // (listingAgain; ListRunner::capture reads twice too). Not when the read
+      // only did not begin at the card's first clip (review 2026-12, fourth):
+      // the clip it found is on the card and plays at once, as up to 0.9.22
+      // (#HLFT plays by name); only its place is not the one counted, so idx=
+      // shows 0 until a later listing read finds it (#HLFC, the refresh at the
+      // end of an upload). That takes a whole line, though: one a line end
+      // closed (not endedMidLine) after the read's first clip name, which may
+      // be the tail of a longer line (cut by a pause, or by a drain). Anything
+      // else is read again, as before.
+      const bool whole = f.found() && !f.endedMidLine() && strcmp(f.name(), f.first()) != 0;
       char firstFind[holofan::CLIP_NAME_MAX + 1] = {0};
-      if (!f.found() || !trusted) {
+      if (!f.found() || (!trusted && !whole)) {
         if (f.found()) strncpy(firstFind, f.name(), sizeof(firstFind) - 1);
         const bool atStart = clean && !f.first()[0] && !f.endedMidLine();   // as PLAY_INDEX
         bool fromStart = false;

@@ -293,7 +293,8 @@ class FanController {
   void refreshCatalog();
   // One streamed "s" listing into feed (McuLink::transactChunks), with
   // CHUNK_QUIET_MS as its end; first, if an earlier listing read may have
-  // ended at a pause (listOwed_), the wait listingAgain makes. *clean (if
+  // ended at a pause (listOwed_), the wait listingAgain makes (the callers in
+  // execute() ask get_playinfo before it: an answer clears listOwed_). *clean (if
   // given): the read starts clean (startsClean()). The bytes read; -1 when
   // no "s" went out (the MCU still printing when that wait ran out: the
   // listing stays owed; or the line could not be built).
