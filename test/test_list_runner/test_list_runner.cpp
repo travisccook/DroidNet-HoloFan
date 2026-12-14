@@ -219,6 +219,7 @@ void test_work_kinds_rooms_and_own_play_lines() {
   TEST_ASSERT_EQUAL((int)ListWork::LONG, (int)listWorkForCmd(Cmd(CmdType::BLUETOOTH, 0)));
   TEST_ASSERT_EQUAL((int)ListWork::LONG, (int)listWorkForCmd(Cmd(CmdType::CATALOG_REFRESH, 0)));
   TEST_ASSERT_EQUAL((int)ListWork::LONG, (int)listWorkForCmd(Cmd(CmdType::PLAY_SLOT, 21)));
+  TEST_ASSERT_EQUAL((int)ListWork::LONG, (int)listWorkForCmd(Cmd(CmdType::PLAY_INDEX, 3)));   // 0.9.23: reads the listing
   TEST_ASSERT_EQUAL((int)ListWork::ACTION, (int)listWorkForCmd(Cmd(CmdType::VOLUME, 2)));
   TEST_ASSERT_EQUAL(300, listRoomMs(ListWork::BEAT));
   TEST_ASSERT_EQUAL(800, listRoomMs(ListWork::ACTION));
