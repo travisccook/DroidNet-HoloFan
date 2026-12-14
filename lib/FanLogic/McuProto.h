@@ -93,6 +93,11 @@ class SlotFinder {
   // name read again is the next listing's start (a card's clip names are
   // unique): nothing after it is looked at.
   const char* first() const { return first_; }
+  // 0.9.23 (review 2026-12, third): finish() took a last line that no line
+  // end closed: the read ended inside a line (at a pause, say), so its last
+  // piece may be part of a longer line. Only of the bytes looked at: nothing
+  // after the found name is.
+  bool endedMidLine() const { return midLine_; }
   static void feedThunk(void* ctx, const char* b, size_t n) { static_cast<SlotFinder*>(ctx)->feed(b, n); }
 
  private:
@@ -108,6 +113,7 @@ class SlotFinder {
   int pos_ = 0;
   char first_[holofan::CLIP_NAME_MAX + 1] = {0};
   bool done_ = false;                  // first_ came again: the next listing
+  bool midLine_ = false;               // finish() found a line without its end
 };
 
 // #HLFG<n> and the catalog refresh (0.9.23): the clip names (isClipName) of
@@ -134,6 +140,8 @@ class IndexFinder {
   // 0.9.23: the first clip name read, "" before one; read again, it is the
   // next listing's start, and nothing after it is counted (as SlotFinder).
   const char* first() const { return first_; }
+  // 0.9.23: finish() took a last line that no line end closed (as SlotFinder).
+  bool endedMidLine() const { return midLine_; }
   static void feedThunk(void* ctx, const char* b, size_t n) { static_cast<IndexFinder*>(ctx)->feed(b, n); }
 
  private:
@@ -151,6 +159,7 @@ class IndexFinder {
   int pos_ = 0;
   char first_[holofan::CLIP_NAME_MAX + 1] = {0};
   bool done_ = false;                  // first_ came again: the next listing
+  bool midLine_ = false;               // finish() found a line without its end
 };
 
 // #HLFH (0.9.22): SlotFinder's rule for every distinct slot of a list at

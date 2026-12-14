@@ -527,6 +527,40 @@ void test_finders_stop_where_the_next_listing_starts() {
   TEST_ASSERT_EQUAL(3, t.position());
 }
 
+// Review 2026-12 (third): a read ends at a quiet window wherever that falls,
+// so it may end inside a line. finish() still takes that last piece as a
+// line, and endedMidLine() says it had no line end: a read that held no clip
+// name then did not end before the first clip; it ended inside a line that
+// may be the first clip's.
+void test_finders_tell_a_read_that_ended_inside_a_line() {
+  IndexFinder f(1);
+  TEST_ASSERT_FALSE(f.endedMidLine());
+  feedAll(f, "DCIM recv file list\n00-LongClipName.b", 6);
+  TEST_ASSERT_TRUE(f.endedMidLine());
+  TEST_ASSERT_EQUAL_STRING("", f.first());           // the piece is no clip name
+  f.restart();
+  TEST_ASSERT_FALSE(f.endedMidLine());
+  feedAll(f, "DCIM recv file list\r\n", 6);
+  TEST_ASSERT_FALSE(f.endedMidLine());               // ended at a line end, before the first clip
+  IndexFinder g(1);
+  feedAll(g, "DCIM recv file list\n" + std::string(70, 'x'), 64);
+  TEST_ASSERT_TRUE(g.endedMidLine());                // a line too long for a clip name, cut
+  IndexFinder h(1);
+  feedAll(h, "01-A.bin\n02-B.bin", 64);
+  TEST_ASSERT_TRUE(h.endedMidLine());                // the last line without one: taken, and told
+  TEST_ASSERT_EQUAL(2, h.count());
+  SlotFinder s(7);
+  s.feed("DCIM recv file list\n00-Lo", 25);
+  s.finish();
+  TEST_ASSERT_TRUE(s.endedMidLine());
+  TEST_ASSERT_EQUAL_STRING("", s.first());
+  s.restart();
+  TEST_ASSERT_FALSE(s.endedMidLine());
+  s.feed("DCIM recv file list\n", 20);
+  s.finish();
+  TEST_ASSERT_FALSE(s.endedMidLine());
+}
+
 // 0.9.8 review: only a raw line that can change the MCU's settings or clip
 // makes the UNPROMPTED guard forget its baseline; queries keep it.
 // 0.9.8 restore: the same streamed listing scan, for one exact name.
@@ -632,6 +666,7 @@ int main(int, char**) {
   RUN_TEST(test_index_finder_restart_counts_again);
   RUN_TEST(test_finders_keep_the_first_clip_name);
   RUN_TEST(test_finders_stop_where_the_next_listing_starts);
+  RUN_TEST(test_finders_tell_a_read_that_ended_inside_a_line);
   RUN_TEST(test_mcu_log_keeps_mculog_lines);
   RUN_TEST(test_mcu_log_line_split_across_reads);
   RUN_TEST(test_mcu_log_drops_replies_and_noise);

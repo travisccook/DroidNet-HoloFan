@@ -299,8 +299,30 @@ int McuUart::expect(const char* line, const char* const* tokens, int n, uint32_t
   return -1;
 }
 
+// collect()'s buffer (0.9.23, collect over collectChunks): what arrives is
+// appended after strlen(buf), kept NUL-terminated and cut at size.
+struct CollectBuf {
+  char* buf;
+  size_t size;
+  size_t len;
+};
+
+static void appendCollected(void* ctx, const char* b, size_t n) {
+  CollectBuf* c = static_cast<CollectBuf*>(ctx);
+  size_t k = n;
+  if (k > c->size - 1 - c->len) k = c->size - 1 - c->len;
+  memcpy(c->buf + c->len, b, k);
+  c->len += k;
+  c->buf[c->len] = '\0';
+}
+
 int McuUart::collect(char* buf, size_t size, uint32_t quietMs, uint32_t maxMs) {
-  size_t len = buf ? strlen(buf) : 0;
+  CollectBuf c = {buf, size, buf ? strlen(buf) : 0};
+  return collectChunks(buf && size > 0 ? &appendCollected : nullptr, &c, quietMs, maxMs);
+}
+
+int McuUart::collectChunks(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, uint32_t quietMs,
+                           uint32_t maxMs) {
   uint8_t tmp[128];
   int total = 0;
   int64_t start = nowUs(), last = start;
@@ -314,13 +336,7 @@ int McuUart::collect(char* buf, size_t size, uint32_t quietMs, uint32_t maxMs) {
     note(tmp, r);
     total += r;
     last = nowUs();
-    if (buf && size > 0) {
-      size_t k = (size_t)r;
-      if (k > size - 1 - len) k = size - 1 - len;
-      memcpy(buf + len, tmp, k);
-      len += k;
-      buf[len] = '\0';
-    }
+    if (feed) feed(ctx, (const char*)tmp, (size_t)r);
   }
   return total;
 }

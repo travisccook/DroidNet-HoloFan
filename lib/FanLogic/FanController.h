@@ -64,6 +64,18 @@ class McuLink {
   // NUL-terminated, truncated at size); with nullptr, drop it. Returns the
   // bytes read.
   virtual int collect(char* buf, size_t size, uint32_t quietMs, uint32_t maxMs) = 0;
+  // 0.9.23 (review 2026-12, third): collect() that hands what it reads to
+  // `feed` in pieces, as transactChunks does, instead of a buffer: the wait
+  // before #HLFT's and #HLFG's second listing read, which may read clips of
+  // the listing it waits out. Returns the bytes read. The default reads with
+  // collect() and hands nothing on (FanController then learns nothing from
+  // what it read).
+  virtual int collectChunks(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, uint32_t quietMs,
+                            uint32_t maxMs) {
+    (void)feed;
+    (void)ctx;
+    return collect(nullptr, 0, quietMs, maxMs);
+  }
   // transact(line, nullptr, timeoutMs, ...) that hands the reply to `feed`
   // in pieces as it arrives, so a reply of any length needs no buffer (the
   // full "s" listing for #HLFT). The reply ends after quietMs without a
@@ -284,8 +296,14 @@ class FanController {
   // clip or did not begin at the listing's first clip: the first listing is
   // let finish, then one more with LIST_QUIET_MS. The bytes read; -1 when no
   // "s" went out (the MCU still printing when the wait ran out, or the line
-  // could not be built).
-  int listingAgain(void (*feed)(void* ctx, const char* b, size_t n), void* ctx);
+  // could not be built). atStart: the first read started clean and ended at
+  // a line end before any clip name. *clean: the second read begins at the
+  // card's first clip (atStart, and the wait took no clip and ended at a
+  // line end). A wait after atStart that reads a whole clip name has read
+  // the card's first clip: it becomes firstName_, which the second read is
+  // then checked against (review 2026-12, third: a second pause).
+  int listingAgain(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, bool atStart, bool* clean);
+  void learnFirst(const char* name);   // the card listing's first clip name is `name`
   // The "s" and its read for both, and what follows from it: until the MCU
   // answers a query, the listing may still be printing (listOwed_).
   int sendListing(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, uint32_t quietMs, bool* clean);

@@ -112,11 +112,15 @@ void SlotFinder::feed(const char* b, size_t n) {
   }
 }
 
-void SlotFinder::finish() { endLine(); }
+void SlotFinder::finish() {
+  midLine_ = len_ > 0 || over_;
+  endLine();
+}
 
 void SlotFinder::restart() {
   len_ = 0;
   over_ = false;
+  midLine_ = false;
   name_[0] = '\0';
   found_ = false;
   seen_ = 0;
@@ -158,11 +162,15 @@ void IndexFinder::feed(const char* b, size_t n) {
   }
 }
 
-void IndexFinder::finish() { endLine(); }
+void IndexFinder::finish() {
+  midLine_ = len_ > 0 || over_;
+  endLine();
+}
 
 void IndexFinder::restart() {
   len_ = 0;
   over_ = false;
+  midLine_ = false;
   name_[0] = '\0';
   found_ = false;
   count_ = 0;

@@ -232,15 +232,17 @@ int FanController::listing(void (*feed)(void* ctx, const char* b, size_t n), voi
   return sendListing(feed, ctx, CHUNK_QUIET_MS, clean);
 }
 
+void FanController::learnFirst(const char* name) {
+  strncpy(firstName_, name, sizeof(firstName_) - 1);
+  firstName_[sizeof(firstName_) - 1] = '\0';
+  firstKnown_ = true;
+}
+
 bool FanController::trustRead(const char* first, bool clean) {
   if (clean) {
     // A read without a clip name may have ended before the first clip (a
     // pause): it says nothing of which clip that is.
-    if (first[0]) {
-      strncpy(firstName_, first, sizeof(firstName_) - 1);
-      firstName_[sizeof(firstName_) - 1] = '\0';
-      firstKnown_ = true;
-    }
+    if (first[0]) learnFirst(first);
     return true;
   }
   return firstKnown_ && strcmp(first, firstName_) == 0;
@@ -259,11 +261,42 @@ bool FanController::trustRead(const char* first, bool clean) {
 // The wait covers a pause of up to about 1.35 s (the first read's 350 ms
 // and its 1 s). After a longer one the second read too begins with the
 // rest; trustRead then refuses its places (the callers' second check).
-int FanController::listingAgain(void (*feed)(void* ctx, const char* b, size_t n), void* ctx) {
+// The wait may itself end at a second pause, after it has read clips of
+// that listing (review 2026-12, third): the second read then begins at a
+// clip further down. So what the wait reads is looked at too: after a
+// first read that ended before the first clip (atStart), the first whole
+// clip name it reads is the card's first clip, and the second read counts
+// only if it begins with that name.
+namespace {
+struct WaitRead {
+  IndexFinder lead{1};                 // the first clip name the wait reads
+  size_t fed = 0;                      // the bytes it was handed
+  static void feedThunk(void* ctx, const char* b, size_t n) {
+    WaitRead* w = static_cast<WaitRead*>(ctx);
+    w->fed += n;
+    w->lead.feed(b, n);
+  }
+};
+}  // namespace
+
+int FanController::listingAgain(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, bool atStart,
+                                bool* clean) {
+  *clean = false;
+  WaitRead wait;
   const uint32_t t0 = timeNow();
-  settle(LIST_QUIET_MS, LIST_MAX_MS);
+  const int got = link_.collectChunks(&WaitRead::feedThunk, &wait, LIST_QUIET_MS, LIST_MAX_MS);
   if (timeNow() - t0 >= LIST_MAX_MS) return -1;  // still printing: the first read stays owed
   listOwed_ = false;
+  if (atStart) {
+    const bool named = wait.lead.found();        // from a whole line: finish() would take a cut one too
+    wait.lead.finish();
+    if (got <= 0) {
+      *clean = true;                             // nothing came: still before the first clip
+    } else if (wait.fed == (size_t)got) {        // else it read what it did not hand on: nothing is known
+      if (named) learnFirst(wait.lead.name());
+      else if (!wait.lead.endedMidLine()) *clean = true;   // no clip name, and it ended at a line end
+    }
+  }
   return sendListing(feed, ctx, LIST_QUIET_MS, nullptr);
 }
 
@@ -674,12 +707,17 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       // (review 2026-12, second): once more, as PLAY_SLOT. Only a read that
       // begins at the first clip gives the nth.
       if (!f.found() || !trusted) {
-        // A first read that started clean and held no clip name ended before
-        // the first clip: the second begins at the first clip, whether the
-        // rest of that listing or the next listing comes first in it.
-        const bool fromStart = clean && !f.first()[0];
+        // A first read that started clean, held no clip name and ended at a
+        // line end ended before the first clip (atStart): unless the wait
+        // before the second read takes clips off the front, the second
+        // begins at the first clip, whether the rest of that listing or the
+        // next listing comes first in it (listingAgain tells). One that
+        // ended inside a line may have ended in the first clip's (review
+        // 2026-12, third).
+        const bool atStart = clean && !f.first()[0] && !f.endedMidLine();
+        bool fromStart = false;
         f.restart();
-        trusted = listingAgain(&IndexFinder::feedThunk, &f) > 0;
+        trusted = listingAgain(&IndexFinder::feedThunk, &f, atStart, &fromStart) > 0;
         f.finish();
         trusted = trusted && trustRead(f.first(), fromStart);
       }
@@ -705,9 +743,10 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       char firstFind[holofan::CLIP_NAME_MAX + 1] = {0};
       if (!f.found() || !trusted) {
         if (f.found()) strncpy(firstFind, f.name(), sizeof(firstFind) - 1);
-        const bool fromStart = clean && !f.first()[0];   // as PLAY_INDEX
+        const bool atStart = clean && !f.first()[0] && !f.endedMidLine();   // as PLAY_INDEX
+        bool fromStart = false;
         f.restart();
-        trusted = listingAgain(&SlotFinder::feedThunk, &f) > 0;
+        trusted = listingAgain(&SlotFinder::feedThunk, &f, atStart, &fromStart) > 0;
         f.finish();
         trusted = trusted && trustRead(f.first(), fromStart);
       }
