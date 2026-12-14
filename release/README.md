@@ -1,6 +1,6 @@
 # HoloFan firmware release
 
-Version 0.9.23, built from commit 453bacc with firmware/holofan/build.sh (ESP-IDF 11edebdbbe, release/v5.4).
+Version 0.9.23, built from commit 950d4ad with firmware/holofan/build.sh (ESP-IDF 11edebdbbe, release/v5.4).
 Not yet run on a fan: it has passed the native tests and builds, nothing
 more. The last image whose results on a fan are written down here is
 0.9.20 (commit 3c7af72); 0.9.22's are not yet.
@@ -32,17 +32,26 @@ Not yet run on a fan.
   question only once it has finished printing the listing before it: not
   yet tried.
 - When the first read of the listing lacks the clip, or does not begin at
-  the card's first clip, #HLFG reads the listing once more; #HLFT only
-  when the first read lacks its clip (a clip it found plays at once, with
-  idx=0 when its place is not sure). So err=noslot and badindex come
-  about 2.35 s after the command, plus the time two reads of the card's
-  listing take.
+  the card's first clip, #HLFG reads the listing once more. #HLFT reads it
+  again when the first read lacks its clip, or when that read cannot be
+  trusted and has the clip only as its first name or in a last line a
+  pause cut short; any other clip it found plays at once, with idx=0 when
+  its place is not sure. So err=noslot and badindex come about 2.35 s
+  after the command, plus the time two reads of the card's listing take,
+  and at least 1.6 s more when the MCU does not answer the question the
+  fan asks first (next item).
 - #HLFT and #HLFG right after another read of the listing (a power-up,
   then #HLFT; #HLFC, then #HLFG at once) first ask the MCU what is
   playing. When it answers, the listing is read at once, so the clip
-  starts about as soon as in 0.9.22. When it does not, the fan waits
-  until the MCU has been quiet for 1 s; if it is still printing after
-  3 s, nothing is sent and #HLFS shows err=timeout.
+  starts about as soon as in 0.9.22. The answer only spares the wait: the
+  read is still checked against the card's first clip, so an MCU that
+  answers while it is still printing its listing never gets another clip
+  from #HLFG (the one asked for after a second read, or err=badindex). If
+  the fan does not know the card's first clip yet (after an upload whose
+  read of the card got no answer, say), #HLFG gives err=badindex until the
+  fan's next check of what is playing (every 3 s). When the MCU does not
+  answer, the fan waits until the MCU has been quiet for 1 s; if it is
+  still printing after 3 s, nothing is sent and #HLFS shows err=timeout.
 - #HLFC, and the fan's read of the card at the end of an upload, first
   ask the MCU what is playing (a second time if it does not answer). When
   their read of the listing cannot be trusted, #HLFD keeps n= and the
