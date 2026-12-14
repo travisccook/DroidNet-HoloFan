@@ -7,7 +7,8 @@ fan unless it says otherwise.
 
 **Seen (2026-12-14, 0.9.22, fan raised in the dome):** while a clip's sound
 plays, the hologram has artifacts, as if it skips; they stop when the sound
-stops. The owner found volume 1 better than 3.
+stops. The owner found volume 1 better than 3: there a full-color clip was
+"clean enough to be acceptable".
 
 **Known:**
 
