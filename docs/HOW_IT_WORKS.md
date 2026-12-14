@@ -272,7 +272,9 @@ The UART is not emptied between the two sends, so a reply that comes late
 for the first still counts. With still no reply, the MCU settles and one
 PlayInfo read decides: the entry's clip (by its full name) means the change
 happened; anything else means it was missed, and the next entry goes 1 s
-later. Three misses in a row end the list.
+later. Three misses in a row end the list. The clip or missed line is
+queued for the starter once the change is decided, before the settle that
+ends the change, so it is never more than 3.83 s behind the first `t`.
 
 Loop one is the safety net. When a change is late or lost, loop one makes
 the MCU restart the old clip, still lit, with a gap of about 93 ms in the

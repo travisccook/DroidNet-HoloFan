@@ -348,6 +348,44 @@ void test_playinfo_confirm_after_a_long_clip_never_unprompted() {
   TEST_ASSERT_FALSE_MESSAGE(r.fan.takeUnprompted(t, sizeof(t)), t);
 }
 
+// C2§5.4: a change no reply confirmed is reported once PlayInfo has answered, before the settle that closes the
+// change. Its worst case: no reply and no byte (LIST_CONFIRM_MS + LIST_CONFIRM_LATE_MS), the second t
+// (LIST_CONFIRM_MS), an MCU that talks from then on (ACT_SETTLE_MAX_MS) and no PlayInfo answer
+// (PLAYINFO_TIMEOUT_MS): 3.83 s after the first t however long the MCU goes on talking, inside the ~5 s the
+// Booster's LIST_REPORT_GRACE_S rests on. Nothing goes to the MCU until the closing settle has ended.
+void test_unconfirmed_change_reported_before_its_closing_settle() {
+  Rig r; r.mcu.tReply = {168, -1, -1}; r.mcu.followPlays = false;
+  r.mcu.onSend = [&](const std::string& l) {
+    if (l != "t 16-Cantina.bin\n" || r.mcu.count(l) != 2) return;
+    r.mcu.babble(100, 6000, 100);                            // after the second t the MCU talks for 6 s ...
+    r.mcu.playinfoSilent = true;                             // ... and PlayInfo gets no answer
+  };
+  uint32_t seen = 0;                                         // when entry 2's line is first in the ring
+  r.mcu.onCollect = [&]() {
+    ListReport rep{};
+    uint8_t sl[holofan::LIST_FAN_MAX];
+    int n = 0;
+    char out[161];
+    if (seen == 0 && r.box.peekReport(rep, sl, n) && formatListReport(rep, sl, n, out, sizeof(out)) > 0 &&
+        strstr(out, "slot=16")) seen = r.mcu.now;
+  };
+  r.start(L3); r.loopFor(4400 + 8000);
+  const uint32_t s = r.mcu.first("t 16-Cantina.bin\n").at;
+  TEST_ASSERT_NOT_EQUAL_MESSAGE(0, seen, "the line waited for the closing settle");
+  TEST_ASSERT_EQUAL_UINT32(s + LIST_CONFIRM_MS + LIST_CONFIRM_LATE_MS + LIST_CONFIRM_MS + ACT_SETTLE_MAX_MS +
+                               PLAYINFO_TIMEOUT_MS, seen);
+  TEST_ASSERT_TRUE(seen - s <= 5000);
+  bool found = false;
+  for (auto& l : r.reports())
+    found = found || l == "[list] missed id=bbcf7e57 pos=2/3 lap=1 slot=16 ms=3550 late=0";
+  TEST_ASSERT_TRUE(found);
+  uint32_t pi = 0;                                           // the change's own PlayInfo read
+  for (uint32_t a : r.mcu.times("get_playinfo\n")) if (a > s) { pi = a; break; }
+  const uint32_t quietFrom = s + LIST_CONFIRM_MS + LIST_CONFIRM_LATE_MS + 6000;   // the MCU's last byte
+  for (auto& x : r.mcu.sent)
+    if (x.at > pi) { TEST_ASSERT_TRUE(x.at >= quietFrom + ACT_SETTLE_QUIET_MS); break; }
+}
+
 // Task 9: the hush, a person's command wins, taken and nomcu.
 void test_rooms_fit_exactly_at_their_edge() {
   Rig r; r.start(L3); r.loopFor(100);
@@ -651,6 +689,7 @@ int main(int, char**) {
   RUN_TEST(test_record_follows_each_change);
   RUN_TEST(test_own_plays_counted_for_the_mirror);
   RUN_TEST(test_playinfo_confirm_after_a_long_clip_never_unprompted);
+  RUN_TEST(test_unconfirmed_change_reported_before_its_closing_settle);
   RUN_TEST(test_rooms_fit_exactly_at_their_edge);
   RUN_TEST(test_restore_after_a_lease_waits_for_the_long_room);
   RUN_TEST(test_each_poll_read_checks_its_own_room);

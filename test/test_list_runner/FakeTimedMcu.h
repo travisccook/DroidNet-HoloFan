@@ -50,6 +50,7 @@ class FakeTimedMcu : public fanlogic::McuLink {
   std::deque<int> tReply;                    // per t sent: ms until "mculog:play file." (-1: none); empty: 168
   std::deque<int> tNoise;                    // per t sent: ms until other bytes (-1 or empty: none)
   std::function<void(const std::string&)> onSend;   // after each write: a person's command arriving
+  std::function<void()> onCollect;           // as each collect() (a settle) starts: what the mesh task would see
 
   int count(const std::string& line) const {
     int n = 0;
@@ -62,6 +63,10 @@ class FakeTimedMcu : public fanlogic::McuLink {
     for (const auto& s : sent)
       if (s.line == line) out.push_back(s.at);
     return out;
+  }
+  // Other bytes ("mculog:busy") every everyMs, from afterMs on for forMs: an MCU that keeps talking.
+  void babble(uint32_t afterMs, uint32_t forMs, uint32_t everyMs) {
+    for (uint32_t t = afterMs; t < afterMs + forMs; t += everyMs) arrive(t, NOISE);
   }
   const Sent& first(const std::string& line) const {
     for (const auto& s : sent)
@@ -131,6 +136,7 @@ class FakeTimedMcu : public fanlogic::McuLink {
     }
   }
   int collect(char* buf, size_t size, uint32_t quietMs, uint32_t maxMs) override {
+    if (onCollect) onCollect();
     const uint32_t start = now;
     int bytes = 0;
     for (;;) {

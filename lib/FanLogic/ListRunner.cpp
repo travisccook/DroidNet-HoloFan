@@ -319,9 +319,12 @@ void ListRunner::capture() {
 // reply and no byte at all since the send: the same "t" once more, with no
 // drain, and LIST_CONFIRM_MS for its reply (try=2). Still nothing: the
 // settle, then one PlayInfo read, which confirms it when it names the entry's
-// clip. Then the settle (the MCU idle before anything else) and the report.
-// Nothing drains between the two sends; the generation is checked before
-// each of them.
+// clip. Then the report, and then the settle (the MCU idle before anything
+// else): the clip or missed line is in the ring once the change is decided,
+// at most LIST_CONFIRM_MS + LIST_CONFIRM_LATE_MS + LIST_CONFIRM_MS +
+// ACT_SETTLE_MAX_MS + PLAYINFO_TIMEOUT_MS (3.83 s) after the first send
+// (C2§5.4), however long the MCU talks after it. Nothing drains between the
+// two sends; the generation is checked before each of them.
 bool ListRunner::change(uint32_t now) {
   if (!box_->current(gen_)) {                          // checked before every list "t"
     step_ = Step::IDLE;
@@ -370,10 +373,7 @@ bool ListRunner::change(uint32_t now) {
     answeredAt = clock();                              // PlayInfo answered, or timed out
     confirmed = byPlayInfo = parsed && strcmp(p.name, name) == 0;
   }
-  link_->collect(nullptr, 0, ACT_SETTLE_QUIET_MS, ACT_SETTLE_MAX_MS);   // the MCU idle before anything else
   lastSend_ = lastSent;
-  changedAt_ = clock();                                // a heartbeat held by the hush may run now
-  changeDone_ = true;
   seenParsed_ = fan_->playParsed();                    // the change's own PlayInfo read is no reading
   doubt_ = false;
 
@@ -386,6 +386,7 @@ bool ListRunner::change(uint32_t now) {
   rep.ms = listClampMs(answeredAt - lastSent);
   uint16_t nextLap = lap;
   const int next = listNextKept(rec, entry, nextLap);
+  bool live;                                           // the list is still this runner's
   if (confirmed) {
     fan_->noteOwnClip(name);
     misses_ = 0;
@@ -394,22 +395,24 @@ bool ListRunner::change(uint32_t now) {
     rep.a = tries;
     rep.b = byPlayInfo ? 1 : 0;
     const ListProgress p{(uint8_t)entry, (uint8_t)next, lap, nextLap, dueAt_, ListState::PLAYING};
-    if (box_->commit(gen_, p, &rep)) return true;
-    step_ = Step::IDLE;
-    return false;
+    live = box_->commit(gen_, p, &rep);
+  } else {
+    dueAt_ = answeredAt + LIST_FAIL_GAP_MS;            // the clip before keeps looping
+    rep.kind = ListKind::MISSED;
+    const ListState state = rec.cur == LIST_NO_ENTRY ? ListState::STARTING : ListState::PLAYING;
+    const ListProgress p{rec.cur, (uint8_t)next, rec.lap, nextLap, dueAt_, state};
+    live = box_->commit(gen_, p, &rep);
+    if (live && ++misses_ >= LIST_FAIL_MAX) {
+      box_->finish(gen_, ListWhy::FAILED);             // LIST_FAIL_MAX missed in a row
+      live = false;
+    }
   }
-  dueAt_ = answeredAt + LIST_FAIL_GAP_MS;              // the clip before keeps looping
-  rep.kind = ListKind::MISSED;
-  const ListState state = rec.cur == LIST_NO_ENTRY ? ListState::STARTING : ListState::PLAYING;
-  const ListProgress p{rec.cur, (uint8_t)next, rec.lap, nextLap, dueAt_, state};
-  if (!box_->commit(gen_, p, &rep)) {
-    step_ = Step::IDLE;
-    return false;
-  }
-  if (++misses_ < LIST_FAIL_MAX) return true;
-  box_->finish(gen_, ListWhy::FAILED);                 // LIST_FAIL_MAX missed in a row
-  step_ = Step::IDLE;
-  return false;
+  if (!live) step_ = Step::IDLE;
+  // After the report, so a talking MCU cannot hold the line back: the MCU idle before anything else.
+  link_->collect(nullptr, 0, ACT_SETTLE_QUIET_MS, ACT_SETTLE_MAX_MS);
+  changedAt_ = clock();                                // a heartbeat held by the hush may run now
+  changeDone_ = true;
+  return live;
 }
 
 bool ListRunner::changeAhead() const { return step_ == Step::RUNNING && box_ && box_->current(gen_); }
