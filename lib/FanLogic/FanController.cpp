@@ -312,7 +312,13 @@ int FanController::listingAgain(void (*feed)(void* ctx, const char* b, size_t n)
       else if (!wait.lead.endedMidLine()) *clean = true;   // no clip name, and it ended at a line end
     }
   }
-  return sendListing(feed, ctx, LIST_QUIET_MS, nullptr);
+  // Review 2026-12 (fifth): as sendListing's own check. A pause that ends as
+  // the wait gives up leaves the first clips in the UART's buffer, and the
+  // read's drain() drops them: then it begins further down.
+  const uint32_t rx0 = link_.rxCount();
+  const int n = sendListing(feed, ctx, LIST_QUIET_MS, nullptr);
+  if (*clean && link_.rxCount() - rx0 != (uint32_t)(n > 0 ? n : 0)) *clean = false;
+  return n;
 }
 
 void FanController::learnPosition(const char* name, int pos) {

@@ -305,10 +305,11 @@ class FanController {
   // "s" went out (the MCU still printing when the wait ran out, or the line
   // could not be built). atStart: the first read started clean and ended at
   // a line end before any clip name. *clean: the second read begins at the
-  // card's first clip (atStart, and the wait took no clip and ended at a
-  // line end). A wait after atStart that reads a whole clip name has read
-  // the card's first clip: it becomes firstName_, which the second read is
-  // then checked against (review 2026-12, third: a second pause).
+  // card's first clip (atStart, the wait took no clip and ended at a line
+  // end, and the read's drain dropped nothing: review 2026-12, fifth). A
+  // wait after atStart that reads a whole clip name has read the card's
+  // first clip: it becomes firstName_, which the second read is then
+  // checked against (review 2026-12, third: a second pause).
   int listingAgain(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, bool atStart, bool* clean);
   void learnFirst(const char* name);   // the card listing's first clip name is `name`
   // The "s" and its read for both, and what follows from it: until the MCU

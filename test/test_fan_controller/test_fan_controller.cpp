@@ -2025,6 +2025,47 @@ void test_bytes_drained_before_a_listing_read_make_it_unclean() {
   assertRightClipOrBadindex(n, "t 02-LongClipName.bin\n");
 }
 
+// Review 2026-12 (fifth): the same for the second read of #HLFG and #HLFT,
+// which listingAgain takes as beginning at the card's first clip by its own
+// rule (the first read ended before any clip, and the wait read nothing).
+// Here the pause after the listing's first line (1.5 s) ends just as that
+// wait gives up: the first clips wait in the UART's buffer, the second
+// read's drain() drops three of them, and the read begins at the 4th clip.
+// Taken as clean, it played the 74th clip for #HLFG71.
+class DrainRaceMcu : public FakeMcu {
+ public:
+  bool armed = false;
+  int collectChunks(void (*feed)(void* ctx, const char* b, size_t n), void* ctx, uint32_t quietMs,
+                    uint32_t maxMs) override {
+    const int n = FakeMcu::collectChunks(feed, ctx, quietMs, maxMs);
+    if (armed && n == 0 && quietMs == LIST_QUIET_MS && listRest.size() > 3 * 20) {
+      armed = false;
+      drainBytes += 3 * 20;                          // three clip lines in the buffer when the "s" goes
+      listRest = listRest.substr(3 * 20);
+      restWait = 0;
+    }
+    return n;
+  }
+};
+
+void test_bytes_drained_before_the_second_listing_read_make_it_unclean() {
+  DrainRaceMcu* m = new DrainRaceMcu();
+  useMcu(m);
+  mcu->streamChunks = true;
+  mcu->list = "DCIM recv file list\n" + longListing(80);
+  mcu->listGapAt = 20;                               // after that first line, in every listing
+  mcu->listGapMs = 1500;
+  fan->begin(0);
+  mcu->idle(2000);
+  fan->poll(POLL_MS);                                // answered: the first read starts clean
+  m->armed = true;
+  size_t n = mcu->lines.size();
+  const int s = mcu->count("s\n");
+  run(CmdType::PLAY_INDEX, 71, POLL_MS);
+  TEST_ASSERT_EQUAL(s + 2, mcu->count("s\n"));      // the second read went (the drain race needs it)
+  assertRightClipOrBadindex(n, "t 70-LongClipName.bin\n");
+}
+
 // #HLFC: a refresh that did not come right after an answer asks get_playinfo
 // first (twice if need be). Here the MCU, paused in another reader's
 // listing, answers neither in time, and the refresh's read begins with that
@@ -2694,6 +2735,7 @@ int main(int, char**) {
   RUN_TEST(test_play_slot_after_two_pauses);
   RUN_TEST(test_play_index_when_the_wait_ends_inside_the_first_clip_name);
   RUN_TEST(test_bytes_drained_before_a_listing_read_make_it_unclean);
+  RUN_TEST(test_bytes_drained_before_the_second_listing_read_make_it_unclean);
   RUN_TEST(test_catalog_refresh_that_begins_past_the_first_clip_keeps_the_old);
   RUN_TEST(test_ready_from_an_unparsed_reply_reads_no_clean_listing);
   RUN_TEST(test_ready_at_a_nomcu_retry_from_an_unparsed_reply_reads_no_clean_listing);
