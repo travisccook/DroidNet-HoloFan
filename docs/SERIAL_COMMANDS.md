@@ -85,7 +85,10 @@ Playback (silent):
                     A volume set by the IR remote or the phone app is
                     reported (UNPROMPTED) and left alone. #HLFU only undoes
                     a #HLFM
-    #HLFL<O|A>      loop one / all
+    #HLFL<O|A>      loop one / all. Since 0.9.26 the fan sets loop one at
+                    every power-up (the MCU itself starts in loop all), so
+                    each clip repeats until another is played; #HLFLA
+                    lasts until the fan's next power-up
     #HLFW<1|0>      panel switcher on / off
     #HLFC           re-read the clip list from the SD card
     #HLFA<0|1>      Bluetooth off / on (0.9.9; saved; OFF is the default). The

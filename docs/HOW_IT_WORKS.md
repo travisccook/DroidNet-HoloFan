@@ -102,7 +102,9 @@ clip upload resets it to the same state; after an upload the firmware puts
 back the volume, loop mode and brightness it had, and switches Bluetooth to
 the saved choice. Since 0.9.24 the firmware sets volume 1 as soon as the MCU
 answers (host-tested; not yet tried on a fan); until then, for the first
-moments after power-up, the MCU plays at 3.
+moments after power-up, the MCU plays at 3. Since 0.9.26 it then sets loop
+one, so a clip played by number repeats until another is played, however the
+fan was powered; #HLFLA asks for loop all until the next power-up.
 
 A busy MCU can answer `s` with nothing, or only with the late `mculog:` line of
 the command before it. On 0.9.24 that left the fan with an empty clip list at

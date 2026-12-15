@@ -168,6 +168,12 @@ class FanController {
   // behind our back (IR remote, phone app) is reported and left alone.
   int wantedVolume() const { return volWant_; }
 
+  // 0.9.26: the loop mode the fan is held to at the same moments as the
+  // volume: loop one (each clip repeats until told otherwise) until a LOOP
+  // command asks for loop all. The MCU itself comes up in loop all. A change
+  // behind our back is left alone, as for the volume.
+  bool wantedLoopAll() const { return loopAllWant_; }
+
   // The UART to the MCU never came up: NOMCU with err=nouart (call instead of begin()).
   void markNoLink();
 
@@ -262,7 +268,7 @@ class FanController {
   bool refreshPlay() { PlayInfo p; return readPlay(p, true, nullptr) >= 0; }   // the MCU answered (parsed or not)
   uint32_t timeNow() const { return clock_ ? clock_() : now_; }
   void switchBleIfDue();               // the Bluetooth switch a poll without POLL_BLE left due
-  void pinVolumeIfDue();               // volWant_ set and read back after a connect
+  void pinVolumeIfDue();               // volWant_ set and read back after a connect, then loopAllWant_
   bool setAndReadVolume(int v);        // "m", read back, sent again once; false: no read-back, or send failed
   void settle(uint32_t quietMs, uint32_t maxMs) { link_.collect(nullptr, 0, quietMs, maxMs); }
   void report(const char* text);
@@ -288,6 +294,8 @@ class FanController {
   int      preMuteVolume_ = VOLUME_START;
   int      volWant_ = VOLUME_START;    // what a connect sets (wantedVolume)
   bool     volDue_ = false;            // a connect's volume is still to be set
+  bool     loopAllWant_ = false;       // what a connect sets (wantedLoopAll): loop one
+  bool     loopDue_ = false;           // a connect's loop mode is still to be set
   uint32_t now_ = 0;                   // the latest time given to begin/poll/execute
   Settings base_;                      // the MCU's settings as last read or commanded
   bool     baseValid_ = false;

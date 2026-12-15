@@ -28,6 +28,7 @@ class FakeMcu : public McuLink {
   int dropVolume = 0;         // ... except the first dropVolume of them (MCU busy)
   int silentSettings = 0;     // the next silentSettings get_setting go unanswered (MCU busy)
   int silentAfterM = 0;       // after each "m", this many get_setting go unanswered
+  bool applyLoop = true;      // "i" / "j" set the loop field of `setting` one / all
   bool applyBle = true;       // "d" / "c" set the ble field of `setting` off / on (false: the MCU ignores them)
   int dropBle = 0;            // ... except the first dropBle of them (MCU busy)
 
@@ -40,6 +41,10 @@ class FakeMcu : public McuLink {
     if (applyBle && bleLine && setting.rfind("setting ", 0) == 0) {
       size_t sp = setting.find(' ', 8);
       if (sp != std::string::npos) setting = std::string("setting ") + (line[0] == 'c' ? "on" : "off") + setting.substr(sp);
+    }
+    if (applyLoop && (strcmp(line, "i\n") == 0 || strcmp(line, "j\n") == 0) && setting.rfind("setting ", 0) == 0) {
+      size_t a = setting.find(' ', 8), b = a == std::string::npos ? a : setting.find(' ', a + 1);
+      if (b != std::string::npos) setting = setting.substr(0, a + 1) + (line[0] == 'i' ? "one" : "all") + setting.substr(b);
     }
     if (applyVolume && strncmp(line, "m ", 2) == 0) {
       if (dropVolume > 0) dropVolume--;
@@ -128,7 +133,7 @@ void test_begin_ready_loads_settings_catalog_and_play() {
   TEST_ASSERT_TRUE(fan->mcuAnswered());
   TEST_ASSERT_EQUAL(2, s.brightness);
   TEST_ASSERT_EQUAL(VOLUME_START, s.volume);  // the MCU said 3: set to 1
-  TEST_ASSERT_TRUE(s.loopAll);
+  TEST_ASSERT_FALSE(s.loopAll);               // the MCU said loop all: set to loop one (0.9.26)
   TEST_ASSERT_EQUAL(4, fan->catalog().count);
   TEST_ASSERT_EQUAL_STRING("02-Name.bin", s.fileName);
   TEST_ASSERT_EQUAL(1, s.fileIndex);
@@ -298,7 +303,7 @@ void test_connect_sets_volume_1() {
   fan->begin(0);                                   // get_setting says volume 3
   TEST_ASSERT_EQUAL(1, mcu->count("m 1\n"));
   TEST_ASSERT_TRUE(mcu->indexOf("m 1\n") < mcu->indexOf("s\n"));
-  TEST_ASSERT_EQUAL_STRING("setting on all 2 1 164 F-S12\n", mcu->setting.c_str());
+  TEST_ASSERT_EQUAL_STRING("setting on one 2 1 164 F-S12\n", mcu->setting.c_str());
   TEST_ASSERT_EQUAL(1, fan->status().volume);
   TEST_ASSERT_EQUAL(3, fan->bootVolume());
   char out[160];
@@ -331,7 +336,7 @@ void test_connect_volume_without_a_read_back_is_checked_later() {
   mcu->silentAfterM = 0;
   fan->poll(SETTINGS_POLL_MS);
   TEST_ASSERT_EQUAL(1, fan->status().volume);
-  TEST_ASSERT_EQUAL_STRING("setting on all 2 1 164 F-S12\n", mcu->setting.c_str());
+  TEST_ASSERT_EQUAL_STRING("setting on one 2 1 164 F-S12\n", mcu->setting.c_str());
 }
 
 void test_a_volume_the_mcu_refuses_is_reported_once() {
@@ -366,13 +371,15 @@ void test_a_commanded_volume_is_the_wanted_one() {
   TEST_ASSERT_EQUAL(2, fan->wantedVolume());
 }
 
-// The MCU restarted by itself (Bluetooth on again and volume 3): set 1 again.
+// The MCU restarted by itself (Bluetooth on again and volume 3): set 1 again,
+// and loop one again (0.9.26).
 void test_an_mcu_restart_sets_volume_1_again() {
   fan->wantBluetooth(false);
   fan->begin(0);
   mcu->setting = "setting on all 2 3 164 F-S12\n";
   fan->poll(SETTINGS_POLL_MS);
-  TEST_ASSERT_EQUAL_STRING("setting off all 2 1 164 F-S12\n", mcu->setting.c_str());
+  TEST_ASSERT_EQUAL(2, mcu->count("i\n"));
+  TEST_ASSERT_EQUAL_STRING("setting off one 2 1 164 F-S12\n", mcu->setting.c_str());
   TEST_ASSERT_EQUAL(1, fan->status().volume);
 }
 
@@ -445,7 +452,7 @@ void test_periodic_read_reports_a_hidden_volume_change() {
   mcu->setting = "setting on all 2 2 164 F-S12\n";
   mcu->applyVolume = true;
   fan->begin(0);
-  mcu->setting = "setting on all 2 3 164 F-S12\n";        // the MCU went to 3 by itself
+  mcu->setting = "setting on one 2 3 164 F-S12\n";        // the MCU went to 3 by itself
   size_t n = mcu->lines.size();
   fan->poll(SETTINGS_POLL_MS);
   for (size_t i = n; i < mcu->lines.size(); i++) TEST_ASSERT_FALSE(mcu->lines[i].rfind("m ", 0) == 0);
@@ -536,6 +543,7 @@ void test_commanded_clip_change_is_not_reported() {
 void test_loop_all_clip_changes_are_normal() {
   mcu->setting = "setting on all 2 2 164 F-S12\n";
   fan->begin(0);
+  run(CmdType::LOOP, 1);                          // loop all, asked for (0.9.26: the fan holds loop one)
   mcu->playinfo = "PlayInfo \"03-Name.bin\" playing 1 24\n";
   fan->poll(POLL_MS);
   char out[120];
@@ -712,6 +720,7 @@ void test_read_only_lease_restores_nothing() {
 void test_loop_all_playing_is_left_alone() {
   mcu->setting = "setting on all 2 2 164 F-S12\n";
   fan->begin(0);
+  run(CmdType::LOOP, 1);                          // loop all, asked for (0.9.26: the fan holds loop one)
   fan->beginLease();
   mcu->playinfo = "PlayInfo \"01-Other.bin\" playing 1 24\n";
   fan->endLease(true);
@@ -819,7 +828,7 @@ void test_bluetooth_switched_off_at_connect() {
   run(CmdType::BLUETOOTH, 0);
   TEST_ASSERT_EQUAL(1, mcu->count("d\n"));
   TEST_ASSERT_TRUE(mcu->settledAfter(mcu->indexOf("d\n")));
-  TEST_ASSERT_EQUAL_STRING("setting off all 2 1 164 F-S12\n", mcu->setting.c_str());
+  TEST_ASSERT_EQUAL_STRING("setting off one 2 1 164 F-S12\n", mcu->setting.c_str());
   char out[160];
   TEST_ASSERT_TRUE(fan->formatBoot(out, sizeof(out)) > 0);
   TEST_ASSERT_NOT_NULL(strstr(out, "ble on"));         // the boot record shows what the MCU said
@@ -843,7 +852,7 @@ void test_bluetooth_turned_back_on_by_the_mcu_is_switched_off_and_reported() {
   fan->wantBluetooth(false);
   mcu->setting = "setting on all 2 1 164 F-S12\n";
   fan->begin(0);
-  mcu->setting = "setting on all 2 1 164 F-S12\n";      // on again behind our back (e.g. an MCU re-init)
+  mcu->setting = "setting on one 2 1 164 F-S12\n";      // on again behind our back (e.g. an MCU re-init)
   fan->poll(SETTINGS_POLL_MS);
   TEST_ASSERT_EQUAL(2, mcu->count("d\n"));
   char out[120];
@@ -857,7 +866,7 @@ void test_bluetooth_command_switches_and_reads_back() {
   fan->begin(0);
   run(CmdType::BLUETOOTH, 1);
   TEST_ASSERT_EQUAL(1, mcu->count("c\n"));
-  TEST_ASSERT_EQUAL_STRING("setting on all 2 1 164 F-S12\n", mcu->setting.c_str());
+  TEST_ASSERT_EQUAL_STRING("setting on one 2 1 164 F-S12\n", mcu->setting.c_str());
   fan->poll(SETTINGS_POLL_MS);                          // on is now wanted: left alone
   TEST_ASSERT_EQUAL(1, mcu->count("d\n"));
   run(CmdType::BLUETOOTH, 0);
@@ -871,7 +880,7 @@ void test_one_dropped_d_still_switches_off() {
   mcu->dropBle = 1;
   run(CmdType::BLUETOOTH, 0);
   TEST_ASSERT_EQUAL(2, mcu->count("d\n"));
-  TEST_ASSERT_EQUAL_STRING("setting off all 2 1 164 F-S12\n", mcu->setting.c_str());
+  TEST_ASSERT_EQUAL_STRING("setting off one 2 1 164 F-S12\n", mcu->setting.c_str());
   char out[120];
   TEST_ASSERT_FALSE(fan->takeUnprompted(out, sizeof(out)));
 }
@@ -1289,6 +1298,55 @@ void test_play_slot_missing_reads_once() {
   TEST_ASSERT_EQUAL(before + 1, mcu->count("s\n"));
 }
 
+// 0.9.26: every clip repeats until told otherwise. The MCU comes up in loop
+// all; the fan sets loop one at every connect, after the volume.
+void test_connect_sets_loop_one_after_the_volume() {
+  fan->begin(0);
+  TEST_ASSERT_EQUAL(1, mcu->count("i\n"));
+  TEST_ASSERT_TRUE(mcu->indexOf("m 1\n") < mcu->indexOf("i\n"));
+  TEST_ASSERT_TRUE(mcu->settledAfter(mcu->indexOf("i\n")));
+  TEST_ASSERT_FALSE(fan->status().loopAll);
+  TEST_ASSERT_FALSE(fan->wantedLoopAll());
+  char out[UNPROMPTED_MAX];
+  fan->poll(SETTINGS_POLL_MS);                     // our own change: not reported, not sent again
+  TEST_ASSERT_EQUAL(1, mcu->count("i\n"));
+  TEST_ASSERT_FALSE(fan->takeUnprompted(out, sizeof(out)));
+}
+
+void test_connect_in_loop_one_sends_no_loop_line() {
+  mcu->setting = "setting on one 2 1 164 F-S12\n";
+  fan->begin(0);
+  TEST_ASSERT_EQUAL(0, mcu->count("i\n"));
+  TEST_ASSERT_EQUAL(0, mcu->count("j\n"));
+}
+
+void test_loop_all_asked_for_is_kept_at_the_next_connect() {
+  fan->begin(0);
+  run(CmdType::LOOP, 1);
+  TEST_ASSERT_TRUE(fan->wantedLoopAll());
+  int ones = mcu->count("i\n");
+  mcu->alive = false;                              // the MCU goes away, and comes back in loop all
+  for (int i = 0; i < POLL_MISSES_NOMCU; i++) fan->poll(POLL_MS * (i + 1));
+  TEST_ASSERT_EQUAL((int)FanState::NOMCU, (int)fan->status().state);
+  mcu->alive = true;
+  mcu->setting = "setting on all 2 3 164 F-S12\n";
+  fan->poll(POLL_MS * 10 + NOMCU_RETRY_MS);
+  TEST_ASSERT_EQUAL((int)FanState::READY, (int)fan->status().state);
+  TEST_ASSERT_EQUAL(ones, mcu->count("i\n"));
+  TEST_ASSERT_TRUE(fan->status().loopAll);
+}
+
+// A remote or the phone app: reported, and left alone until the next connect.
+void test_a_loop_change_behind_our_back_is_reported_not_undone() {
+  fan->begin(0);
+  mcu->setting = "setting on all 2 1 164 F-S12\n";
+  fan->poll(SETTINGS_POLL_MS);
+  char out[UNPROMPTED_MAX];
+  TEST_ASSERT_TRUE(fan->takeUnprompted(out, sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("loop one->all", out);
+  TEST_ASSERT_EQUAL(1, mcu->count("i\n"));
+}
+
 // No answer to "s": keep the catalog we had.
 void test_catalog_refresh_timeout_keeps_old() {
   fan->begin(0);
@@ -1516,6 +1574,10 @@ int main(int, char**) {
   RUN_TEST(test_play_slot_asks_again_for_a_listing_without_names);
   RUN_TEST(test_play_slot_without_any_listing_is_timeout);
   RUN_TEST(test_play_slot_missing_reads_once);
+  RUN_TEST(test_connect_sets_loop_one_after_the_volume);
+  RUN_TEST(test_connect_in_loop_one_sends_no_loop_line);
+  RUN_TEST(test_loop_all_asked_for_is_kept_at_the_next_connect);
+  RUN_TEST(test_a_loop_change_behind_our_back_is_reported_not_undone);
   RUN_TEST(test_play_slot_reaches_past_the_catalog);
   RUN_TEST(test_play_slot_needs_the_mcu);
   RUN_TEST(test_catalog_longer_than_the_reply_buffer_is_drained_first);

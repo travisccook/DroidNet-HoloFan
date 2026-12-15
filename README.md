@@ -350,7 +350,8 @@ Playback:
                     e.g. #HLFT03 for 03-Stars.bin
     #HLFP           pause
     #HLFN / #HLFR   next / previous clip
-    #HLFL<O|A>      loop one clip / loop all
+    #HLFL<O|A>      loop one clip / loop all (since 0.9.26 the fan starts in
+                    loop one: each clip repeats until another is played)
     #HLFC           re-read the clip list from the SD card
     #HLFH<EE><SS><FFFF>...  slots played in turn, timed by the fan (0.9.22)
     #HLFF           stop that list; the clip playing keeps looping (0.9.22)

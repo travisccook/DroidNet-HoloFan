@@ -261,7 +261,7 @@ void FanController::periodicSettings(uint32_t now, bool bleOk) {
   soonTries_ = 0;
   // Bluetooth back on and volume 3 at once: the MCU restarted by itself, so
   // this is a connect. A person's remote changes the volume alone.
-  if (!restoreArmed_ && bleWasOff && base_.ble && st_.volume == VOLUME_MAX && volWant_ != VOLUME_MAX) volDue_ = true;
+  if (!restoreArmed_ && bleWasOff && base_.ble && st_.volume == VOLUME_MAX && volWant_ != VOLUME_MAX) volDue_ = loopDue_ = true;
   bool late = !bootSettingsKnown_ && bootDone_;
   if (late) {                                    // READY came through PlayInfo alone: the boot record gets this
     bootSettingsKnown_ = true;
@@ -456,6 +456,13 @@ void FanController::pinVolumeIfDue() {
     }
   }
   volDue_ = false;
+  // 0.9.26: then the loop mode, once known (the MCU comes up in loop all).
+  if (loopDue_ && loopKnown_ && st_.loopAll != loopAllWant_) {
+    if (!act(loopAllWant_ ? "j" : "i")) return;   // still due
+    st_.loopAll = base_.loopAll = loopAllWant_;
+    if (!loopAllWant_) clipKnown_ = false;       // loop one: the next PlayInfo is the clip baseline
+  }
+  if (loopKnown_) loopDue_ = false;
 }
 
 void FanController::becomeReady(uint32_t now, bool bleOk) {
@@ -467,6 +474,7 @@ void FanController::becomeReady(uint32_t now, bool bleOk) {
     bootSettings_ = base_;
   }
   volDue_ = true;                                // the sound first: it is at 3 after a power-up
+  loopDue_ = true;                               // then loop one: it is in loop all after a power-up
   if (bleOk) pinVolumeIfDue();
   if (bleWant_ >= 0 && !bleStuck_ && baseValid_ && base_.ble != (bleWant_ == 1)) {
     if (bleOk) switchBle();
@@ -592,7 +600,7 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
     case CmdType::PLAY_INDEX: case CmdType::PLAY_SLOT: case CmdType::NEXT: case CmdType::PREV:
     case CmdType::PAUSE:
       overridden_ |= OV_CLIP; break;
-    case CmdType::LOOP: overridden_ |= OV_LOOP; break;
+    case CmdType::LOOP: overridden_ |= OV_LOOP; loopDue_ = false; loopAllWant_ = c.param != 0; break;
     case CmdType::VOLUME: case CmdType::MUTE: case CmdType::UNMUTE: overridden_ |= OV_VOLUME; volDue_ = false; break;
     case CmdType::BRIGHTNESS: overridden_ |= OV_BRIGHTNESS; break;
     default: break;
