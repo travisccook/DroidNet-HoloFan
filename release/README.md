@@ -37,7 +37,7 @@ Known limit: 0.9.22 keeps a catalog of at most 32 clip names. On a fan
 with 33 clips on the card, #HLFD answered n=0 and #HLFS gave idx=0 while
 the 33rd file played, so #HLFG<n> and #HLFD are no use with more than 32
 clips. #HLFT, clip lists, #HLFN / #HLFR and loop all still play every clip
-on the card. 0.9.23 (not yet released) drops the 32-name catalog.
+on the card. 0.9.27 (not yet run on a fan) drops the 32-name catalog.
 
 The commands are #HLFH (start), #HLFF (stop) and #HLFI (ask):
 docs/SERIAL_COMMANDS.md, "Clip lists".

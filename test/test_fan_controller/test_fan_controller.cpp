@@ -1389,7 +1389,9 @@ void test_play_slot_missing_is_noslot() {
   TEST_ASSERT_EQUAL_STRING("noslot", fan->status().err);
 }
 
-// One read when it finds the slot; none more when the MCU did not answer.
+// One read when it finds the slot. When the MCU does not answer at all,
+// LIST_READS reads, then timeout (0.9.25: a busy MCU drops an "s"; 0.9.23
+// alone read once).
 void test_play_slot_reads_again_only_after_a_listing_without_it() {
   fan->begin(0);
   size_t q = mcu->chunkQuiet.size();
@@ -1399,7 +1401,7 @@ void test_play_slot_reads_again_only_after_a_listing_without_it() {
   mcu->list = "";
   q = mcu->chunkQuiet.size();
   run(CmdType::PLAY_SLOT, 3);
-  TEST_ASSERT_EQUAL(q + 1, mcu->chunkQuiet.size());
+  TEST_ASSERT_EQUAL(q + LIST_READS, mcu->chunkQuiet.size());
   TEST_ASSERT_EQUAL_STRING("timeout", fan->status().err);
 }
 
@@ -2624,6 +2626,34 @@ void test_play_slot_asks_again_for_a_listing_without_names() {
   TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
 }
 
+// 0.9.25: the first "s" goes unanswered (the MCU was busy and dropped it):
+// asked again, not a timeout (merge review, 0.9.27).
+void test_play_slot_asks_again_after_a_silent_listing() {
+  fan->begin(0);
+  mcu->listFirst = {""};
+  run(CmdType::PLAY_SLOT, 4);
+  TEST_ASSERT_EQUAL_STRING("t 04-Name.bin\n", mcu->last().c_str());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+}
+
+void test_play_index_asks_again_after_a_silent_listing() {
+  fan->begin(0);
+  mcu->listFirst = {""};
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 2);
+  TEST_ASSERT_EQUAL_STRING("t 03-Name.bin\n", playsSince(n).c_str());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+}
+
+void test_play_index_without_any_listing_is_timeout() {
+  fan->begin(0);
+  mcu->list = "";
+  size_t n = mcu->lines.size();
+  run(CmdType::PLAY_INDEX, 3);
+  TEST_ASSERT_EQUAL_STRING("timeout", fan->status().err);
+  TEST_ASSERT_EQUAL_STRING("", playsSince(n).c_str());
+}
+
 void test_play_slot_without_any_listing_is_timeout() {
   fan->begin(0);
   mcu->list = "";
@@ -2913,6 +2943,9 @@ int main(int, char**) {
   RUN_TEST(test_begin_reads_a_good_listing_once);
   RUN_TEST(test_an_empty_card_is_believed_after_three_reads);
   RUN_TEST(test_play_slot_asks_again_for_a_listing_without_names);
+  RUN_TEST(test_play_slot_asks_again_after_a_silent_listing);
+  RUN_TEST(test_play_index_asks_again_after_a_silent_listing);
+  RUN_TEST(test_play_index_without_any_listing_is_timeout);
   RUN_TEST(test_play_slot_without_any_listing_is_timeout);
   RUN_TEST(test_play_slot_missing_reads_twice);
   RUN_TEST(test_connect_sets_loop_one_after_the_volume);

@@ -85,8 +85,6 @@ class SlotFinder {
   // listing) starts again from its first line.
   void restart();
   bool found() const { return found_; }
-  // 0.9.25: the listing had a clip name in it, the one looked for or not.
-  bool sawClip() const { return sawClip_; }
   const char* name() const { return name_; }
   // 0.9.23: the found name's place among the listing's clip names
   // (isClipName), 1-based; 0 when nothing was found (or the exact name found
@@ -114,7 +112,6 @@ class SlotFinder {
   bool over_ = false;                  // the line is longer than a clip name may be
   char name_[holofan::CLIP_NAME_MAX + 1] = {0};
   bool found_ = false;
-  bool sawClip_ = false;
   int seen_ = 0;                       // clip names read so far, the found one included
   int pos_ = 0;
   char first_[holofan::CLIP_NAME_MAX + 1] = {0};

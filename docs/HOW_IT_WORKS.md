@@ -156,11 +156,14 @@ fan was powered; #HLFLA asks for loop all until the next power-up.
 A busy MCU can answer `s` with nothing, or only with the late `mculog:` line of
 the command before it. On 0.9.24 that left the fan with an empty clip list at
 one of three power-ups, right after it set the volume. Since 0.9.25 the fan
-asks again, up to three reads in all, when a listing brings no clip name: at
-every connect and for `#HLFT<NN>` and `#HLFG<n>`. Since 0.9.27 a read again
-waits for the quiet first, as the listing check above does; at a connect, a
-read that ended inside a line (a pause in the first clip's line) is not read
-again. (Host-tested; not yet tried on a fan.)
+asks again, up to three reads in all, when a listing brings no clip name or
+no answer: at every connect and for `#HLFT<NN>`; since 0.9.27 for `#HLFG<n>`
+too. Since 0.9.27 a read again waits for the quiet first, as the listing check
+above does; at a connect, a read that ended inside a line (a pause in the
+first clip's line), or one that did not begin clean, is not read again. A
+silent MCU can then hold a connect or `#HLFC` for up to about 13 s and
+`#HLFT` / `#HLFG` for up to about 5.5 s before err=timeout (worked out from
+the waits, not measured). (Host-tested; not yet tried on a fan.)
 
 ## 4. Clip upload over SPI
 

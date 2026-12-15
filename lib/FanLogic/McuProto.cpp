@@ -127,12 +127,10 @@ void SlotFinder::restart() {
   pos_ = 0;
   first_[0] = '\0';
   done_ = false;
-  sawClip_ = false;
 }
 
 void SlotFinder::endLine() {
   cur_[len_] = '\0';
-  if (!over_ && isClipName(cur_)) sawClip_ = true;
   const bool clip = !found_ && !done_ && !over_ && isClipName(cur_);   // 0.9.23: counted for position()
   if (clip && seen_ > 0 && strcmp(cur_, first_) == 0) {   // the next listing starts: nothing more to find
     done_ = true;

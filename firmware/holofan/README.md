@@ -230,6 +230,10 @@ more than 32 clips (a listing over 1 KB) shows the most.
           #HLFT<NN>; the same as show control       #HLFT as on 0.9.22 (the fan asks
           sends it: power-up, READY, #HLFT. Time    get_playinfo first, no 1 s wait);
           the start against 0.9.22's                #HLFS idx= its place
+    G10   power up 3 times with a card of about     "MCU READY: N clips" with the card's
+          50 clips; right after each, #HLFT<NN>     count each time; each command plays,
+          and #HLFG<n>                              #HLFS err=none (0.9.25's reads again,
+                                                    now with the listing check)
 
 ## 0.9.22 on a fan
 

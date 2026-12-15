@@ -821,9 +821,11 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       if (c.param < 1) { setErr("badindex"); return; }
       IndexFinder f(c.param);
       bool clean = false;
-      if (listing(&IndexFinder::feedThunk, &f, &clean) <= 0) { setErr("timeout"); return; }
+      // 0.9.25: a first read that got no answer (a busy MCU drops an "s") is
+      // asked again too, from before the first clip when it started clean.
+      bool answered = listing(&IndexFinder::feedThunk, &f, &clean) > 0;
       f.finish();
-      bool trusted = trustRead(f.first(), clean);
+      bool trusted = answered && trustRead(f.first(), clean);
       // Not in this read (an "s" reply may go on after a gap), or the read
       // did not begin at the card's first clip, so its nth is another clip
       // (review 2026-12, second): once more, as PLAY_SLOT. Only a read that
@@ -843,13 +845,14 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
           bool fromStart = false;
           f.restart();
           trusted = listingAgain(&IndexFinder::feedThunk, &f, atStart, &fromStart) > 0;
+          answered = answered || trusted;
           f.finish();
           trusted = trusted && trustRead(f.first(), fromStart);
           if (f.first()[0]) break;
           atStart = fromStart && !f.endedMidLine();
         }
       }
-      if (!f.found() || !trusted) { setErr("badindex"); return; }
+      if (!f.found() || !trusted) { setErr(answered ? "badindex" : "timeout"); return; }
       learnPosition(f.name(), c.param);
       expectClipUntil_ = timeNow() + EXPECT_CLIP_MS;   // from the "t": the reads before it may take seconds
       // Only "t": the MCU drops a "t" that follows "a" (switcher on) at once.
@@ -859,9 +862,9 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
     case CmdType::PLAY_SLOT: {                     // the full listing
       SlotFinder f(c.param);
       bool clean = false;
-      if (listing(&SlotFinder::feedThunk, &f, &clean) <= 0) { setErr("timeout"); return; }
+      bool answered = listing(&SlotFinder::feedThunk, &f, &clean) > 0;   // as PLAY_INDEX (0.9.25)
       f.finish();
-      bool trusted = trustRead(f.first(), clean);
+      bool trusted = answered && trustRead(f.first(), clean);
       // 0.9.23: an "s" reply may go on after a gap longer than the first read's
       // quiet window: once the first listing has ended, read it once more with
       // a list start's (LIST_QUIET_MS), from its first line, before giving up
@@ -883,6 +886,7 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
           bool fromStart = false;
           f.restart();
           trusted = listingAgain(&SlotFinder::feedThunk, &f, atStart, &fromStart) > 0;
+          answered = answered || trusted;
           f.finish();
           trusted = trusted && trustRead(f.first(), fromStart);
           if (f.first()[0]) break;
@@ -892,7 +896,7 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       // A clip found only by reads that did not begin at the first clip still
       // plays (#HLFT matches by name, as up to 0.9.22), its place unknown: idx=0.
       const char* name = f.found() ? f.name() : firstFind;
-      if (!name[0]) { setErr("noslot"); return; }
+      if (!name[0]) { setErr(answered ? "noslot" : "timeout"); return; }
       learnPosition(name, f.found() && trusted ? f.position() : 0);
       expectClipUntil_ = timeNow() + EXPECT_CLIP_MS;   // as PLAY_INDEX
       playback = act("t", name);                   // "t" only, as PLAY_INDEX
