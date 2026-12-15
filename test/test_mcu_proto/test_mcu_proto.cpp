@@ -1,4 +1,5 @@
 #include <unity.h>
+#include <algorithm>
 #include <string>
 #include <stdio.h>
 #include <string.h>
@@ -157,28 +158,37 @@ void test_parse_playinfo_rejects_partial() {
   TEST_ASSERT_FALSE(parsePlayInfo("PlayInfo", p));
 }
 
-// Captured on hardware: four names, one per line.
-void test_parse_list() {
-  holofan::Catalog c;
-  TEST_ASSERT_EQUAL(4, parseList("02-Name.bin\n03-Name.bin\n04-Name.bin\n05-Name.bin", c));
-  TEST_ASSERT_EQUAL_STRING("02-Name.bin", c.entries[0].name);
-  TEST_ASSERT_EQUAL_STRING("05-Name.bin", c.entries[3].name);
-  TEST_ASSERT_EQUAL(2, parseList("mculog:list\r\n\r\n02-Name.bin\r\nDCIM recv file list\r\n03-Name.bin\r\n", c));
-  TEST_ASSERT_EQUAL_STRING("03-Name.bin", c.entries[1].name);
-  TEST_ASSERT_EQUAL(0, parseList("", c));
-  TEST_ASSERT_EQUAL(0, c.count);
+// Captured on hardware: four names, one per line. 0.9.23: the catalog
+// refresh reads it with IndexFinder (no names kept, no count cap).
+static int countNames(const char* listing, const char* want, int& position) {
+  IndexFinder f(0, want);
+  f.feed(listing, strlen(listing));
+  f.finish();
+  position = f.position();
+  return f.count();
 }
 
-void test_parse_list_caps_at_catalog_max() {
-  char buf[2048] = {0};
+void test_parse_list() {
+  int pos = 0;
+  TEST_ASSERT_EQUAL(4, countNames("02-Name.bin\n03-Name.bin\n04-Name.bin\n05-Name.bin", "05-Name.bin", pos));
+  TEST_ASSERT_EQUAL(4, pos);
+  TEST_ASSERT_EQUAL(2, countNames("mculog:list\r\n\r\n02-Name.bin\r\nDCIM recv file list\r\n03-Name.bin\r\n", "03-Name.bin", pos));
+  TEST_ASSERT_EQUAL(2, pos);
+  TEST_ASSERT_EQUAL(0, countNames("", "02-Name.bin", pos));
+  TEST_ASSERT_EQUAL(0, pos);
+}
+
+// The 32-name catalog is gone: every clip name counts.
+void test_parse_list_has_no_cap() {
+  std::string buf;
   for (int i = 0; i < 40; i++) {
     char line[24];
     snprintf(line, sizeof(line), "%02d-Clip.bin\n", i);
-    strcat(buf, line);
+    buf += line;
   }
-  holofan::Catalog c;
-  TEST_ASSERT_EQUAL(holofan::CATALOG_MAX, parseList(buf, c));
-  TEST_ASSERT_EQUAL_STRING("31-Clip.bin", c.entries[31].name);
+  int pos = 0;
+  TEST_ASSERT_EQUAL(40, countNames(buf.c_str(), "39-Clip.bin", pos));
+  TEST_ASSERT_EQUAL(40, pos);
 }
 
 void test_raw_mesh_allowlist() {
@@ -328,6 +338,229 @@ void test_slot_skips_names_unsafe_to_send() {
   TEST_ASSERT_EQUAL_STRING("04-Short.bin", slotOf(4, {longName.c_str()}).c_str());
 }
 
+// 0.9.23: the found name's place among the listing's clip names (idx= in #HLFS).
+void test_slot_position_counts_clip_names_only() {
+  SlotFinder f(5);
+  const char* l = "DCIM recv file list\nmculog:x\n01-A.bin\n02 bad.bin\n03-B.bin\n05-C.bin\n06-D.bin\n";
+  f.feed(l, 9); f.feed(l + 9, strlen(l) - 9); f.finish();
+  TEST_ASSERT_TRUE(f.found());
+  TEST_ASSERT_EQUAL(3, f.position());                // 01-A, 03-B, 05-C
+  SlotFinder g(9);
+  g.feed(l, strlen(l)); g.finish();
+  TEST_ASSERT_EQUAL(0, g.position());                // not found
+  SlotFinder h("03-B.bin");
+  h.feed(l, strlen(l)); h.finish();
+  TEST_ASSERT_EQUAL(2, h.position());
+  std::string longName = "04-" + std::string(70, 'x') + ".bin\n04-Short.bin\n";
+  SlotFinder k(4);
+  k.feed(longName.data(), longName.size()); k.finish();
+  TEST_ASSERT_EQUAL(1, k.position());                // a line too long for a clip name is not counted
+}
+
+// A second read (#HLFT after a gap) starts again from the first name.
+void test_slot_restart_forgets_the_first_read() {
+  SlotFinder f(7);
+  f.feed("01-A.bin\n02-B.bin\n", 18); f.finish();
+  TEST_ASSERT_FALSE(f.found());
+  f.restart();
+  f.feed("01-A.bin\n02-B.bin\n07-C.bin\n", 27); f.finish();
+  TEST_ASSERT_TRUE(f.found());
+  TEST_ASSERT_EQUAL_STRING("07-C.bin", f.name());
+  TEST_ASSERT_EQUAL(3, f.position());
+}
+
+// #HLFG<n> (0.9.23): the nth clip name of the streamed listing, no names kept.
+static void feedAll(IndexFinder& f, const std::string& l, size_t piece) {
+  for (size_t i = 0; i < l.size(); i += piece) f.feed(l.data() + i, std::min(piece, l.size() - i));
+  f.finish();
+}
+
+void test_index_finder_takes_the_nth_clip_name() {
+  const std::string l = "mculog:list\r\n\r\n02-Name.bin\r\nDCIM recv file list\r\n03-Name.bin\r\n04 x.bin\r\n05-Name.bin";
+  IndexFinder f(3);
+  feedAll(f, l, 5);
+  TEST_ASSERT_TRUE(f.found());
+  TEST_ASSERT_EQUAL_STRING("05-Name.bin", f.name());   // the last line, without a newline (finish)
+  TEST_ASSERT_EQUAL(3, f.count());
+  IndexFinder g(4);
+  feedAll(g, l, 64);
+  TEST_ASSERT_FALSE(g.found());
+  TEST_ASSERT_EQUAL(3, g.count());
+  TEST_ASSERT_EQUAL_STRING("", g.name());
+}
+
+// Past the old 32-name catalog, and past what fits 1 KB: up to the parser's 999.
+void test_index_finder_reaches_any_n() {
+  std::string l;
+  for (int i = 0; i < 999; i++) {
+    char n[40];
+    snprintf(n, sizeof(n), "%02d-LongerClipName%03d.bin\n", i % 100, i);
+    l += n;
+  }
+  TEST_ASSERT_TRUE(l.size() > 20000);
+  IndexFinder f(999);
+  feedAll(f, l, 128);
+  TEST_ASSERT_TRUE(f.found());
+  TEST_ASSERT_EQUAL_STRING("98-LongerClipName998.bin", f.name());
+  TEST_ASSERT_EQUAL(999, f.count());
+  IndexFinder g(33);
+  feedAll(g, l, 7);
+  TEST_ASSERT_EQUAL_STRING("32-LongerClipName032.bin", g.name());
+}
+
+// The catalog refresh (0.9.23): the count, the playing clip's position, and
+// each name handed on in order (#HLFD's line).
+static void collectName(void* ctx, const char* name) { static_cast<std::string*>(ctx)->append(name).append(","); }
+
+void test_index_finder_counts_finds_position_and_hands_names_on() {
+  std::string seen;
+  IndexFinder f(0, "04-Name.bin", &collectName, &seen);
+  feedAll(f, "02-Name.bin\nbad^.bin\n03-Name.bin\n04-Name.bin\n04-Name.bin.old\n05-Name.bin\n", 3);
+  TEST_ASSERT_FALSE(f.found());                       // nth 0: no name taken
+  TEST_ASSERT_EQUAL(4, f.count());
+  TEST_ASSERT_EQUAL(3, f.position());
+  TEST_ASSERT_EQUAL_STRING("02-Name.bin,03-Name.bin,04-Name.bin,05-Name.bin,", seen.c_str());
+  IndexFinder g(0, "09-Gone.bin");
+  feedAll(g, "02-Name.bin\n", 64);
+  TEST_ASSERT_EQUAL(0, g.position());
+  IndexFinder h(0, nullptr);
+  feedAll(h, "", 64);
+  TEST_ASSERT_EQUAL(0, h.count());
+  TEST_ASSERT_EQUAL(0, h.position());
+}
+
+// A line longer than a clip name may be is skipped whole, never cut short.
+void test_index_finder_skips_a_line_longer_than_a_clip_name() {
+  std::string l = "04-" + std::string(70, 'x') + ".bin\n04-Short.bin\n";
+  IndexFinder f(1);
+  feedAll(f, l, 9);
+  TEST_ASSERT_EQUAL_STRING("04-Short.bin", f.name());
+  TEST_ASSERT_EQUAL(1, f.count());
+  std::string exact = std::string(59, 'a') + ".bin\n";   // 63 characters: a clip name
+  IndexFinder g(1);
+  feedAll(g, exact, 10);
+  TEST_ASSERT_EQUAL(63, (int)strlen(g.name()));
+}
+
+void test_index_finder_restart_counts_again() {
+  IndexFinder f(3);
+  feedAll(f, "01-A.bin\n02-B.bin\n", 64);
+  TEST_ASSERT_FALSE(f.found());
+  f.restart();
+  feedAll(f, "01-A.bin\n02-B.bin\n03-C.bin\n", 64);
+  TEST_ASSERT_TRUE(f.found());
+  TEST_ASSERT_EQUAL_STRING("03-C.bin", f.name());
+  TEST_ASSERT_EQUAL(3, f.count());
+}
+
+// Review 2026-12 (second): a read that began with the rest of an earlier
+// listing (an "s" reply may pause longer than a read's quiet window) counts
+// places from a clip further down. Each finder keeps the first clip name it
+// read, so FanController can tell such a read from one that began at the
+// listing's first clip. Lines that are no clip name (a header, a cut-off
+// line, one too long) are passed over, as for counting.
+void test_finders_keep_the_first_clip_name() {
+  const std::string l = "DCIM recv file list\nin\n" + std::string(70, 'x') + ".bin\n02-A.bin\n03-B.bin\n";
+  IndexFinder f(2);
+  TEST_ASSERT_EQUAL_STRING("", f.first());
+  feedAll(f, l, 7);
+  TEST_ASSERT_EQUAL_STRING("02-A.bin", f.first());
+  IndexFinder g(0);
+  feedAll(g, "LongClipName.bin\n51-LongClipName.bin\n", 5);   // a read that began inside a line
+  TEST_ASSERT_EQUAL_STRING("LongClipName.bin", g.first());
+  g.restart();
+  TEST_ASSERT_EQUAL_STRING("", g.first());
+  feedAll(g, "00-First.bin\n", 64);
+  TEST_ASSERT_EQUAL_STRING("00-First.bin", g.first());
+  SlotFinder s(3);
+  s.feed(l.data(), l.size());
+  s.finish();
+  TEST_ASSERT_TRUE(s.found());
+  TEST_ASSERT_EQUAL_STRING("02-A.bin", s.first());
+  SlotFinder t(2);                                   // found at once: it is the first clip name too
+  t.feed(l.data(), l.size());
+  TEST_ASSERT_EQUAL_STRING("02-A.bin", t.first());
+  t.restart();
+  TEST_ASSERT_EQUAL_STRING("", t.first());
+  SlotFinder e("03-B.bin");
+  e.feed(l.data(), l.size());
+  e.finish();
+  TEST_ASSERT_EQUAL_STRING("02-A.bin", e.first());
+  SlotFinder none(9);
+  none.feed("hello\n", 6);
+  none.finish();
+  TEST_ASSERT_EQUAL_STRING("", none.first());        // no clip name read: a card without clips
+}
+
+// A read may hold the end of one listing and then the next listing (the MCU
+// printed the rest of a cut listing, then the one a later "s" asked for).
+// The card's clip names are unique (one folder), so the first clip name read
+// coming again is the next listing's start: the finders stop there, and do
+// not count past the card's last clip into the next listing.
+void test_finders_stop_where_the_next_listing_starts() {
+  const std::string l = "01-A.bin\n02-B.bin\n03-C.bin\nDCIM recv file list\n01-A.bin\n02-B.bin\n05-E.bin\n";
+  std::string seen;
+  IndexFinder f(5, "02-B.bin", &collectName, &seen);
+  feedAll(f, l, 4);
+  TEST_ASSERT_FALSE(f.found());                      // the card has 3 clips
+  TEST_ASSERT_EQUAL(3, f.count());
+  TEST_ASSERT_EQUAL(2, f.position());
+  TEST_ASSERT_EQUAL_STRING("01-A.bin,02-B.bin,03-C.bin,", seen.c_str());
+  IndexFinder g(4);
+  feedAll(g, l, 64);
+  TEST_ASSERT_FALSE(g.found());
+  g.restart();                                       // a restart forgets where the first listing started
+  feedAll(g, "09-X.bin\n" + l, 64);
+  TEST_ASSERT_TRUE(g.found());
+  TEST_ASSERT_EQUAL_STRING("03-C.bin", g.name());
+  SlotFinder s(5);
+  s.feed(l.data(), l.size());
+  s.finish();
+  TEST_ASSERT_FALSE(s.found());
+  SlotFinder e("05-E.bin");
+  e.feed(l.data(), l.size());
+  e.finish();
+  TEST_ASSERT_FALSE(e.found());
+  SlotFinder t(3);
+  t.feed(l.data(), l.size());
+  t.finish();
+  TEST_ASSERT_EQUAL(3, t.position());
+}
+
+// Review 2026-12 (third): a read ends at a quiet window wherever that falls,
+// so it may end inside a line. finish() still takes that last piece as a
+// line, and endedMidLine() says it had no line end: a read that held no clip
+// name then did not end before the first clip; it ended inside a line that
+// may be the first clip's.
+void test_finders_tell_a_read_that_ended_inside_a_line() {
+  IndexFinder f(1);
+  TEST_ASSERT_FALSE(f.endedMidLine());
+  feedAll(f, "DCIM recv file list\n00-LongClipName.b", 6);
+  TEST_ASSERT_TRUE(f.endedMidLine());
+  TEST_ASSERT_EQUAL_STRING("", f.first());           // the piece is no clip name
+  f.restart();
+  TEST_ASSERT_FALSE(f.endedMidLine());
+  feedAll(f, "DCIM recv file list\r\n", 6);
+  TEST_ASSERT_FALSE(f.endedMidLine());               // ended at a line end, before the first clip
+  IndexFinder g(1);
+  feedAll(g, "DCIM recv file list\n" + std::string(70, 'x'), 64);
+  TEST_ASSERT_TRUE(g.endedMidLine());                // a line too long for a clip name, cut
+  IndexFinder h(1);
+  feedAll(h, "01-A.bin\n02-B.bin", 64);
+  TEST_ASSERT_TRUE(h.endedMidLine());                // the last line without one: taken, and told
+  TEST_ASSERT_EQUAL(2, h.count());
+  SlotFinder s(7);
+  s.feed("DCIM recv file list\n00-Lo", 25);
+  s.finish();
+  TEST_ASSERT_TRUE(s.endedMidLine());
+  TEST_ASSERT_EQUAL_STRING("", s.first());
+  s.restart();
+  TEST_ASSERT_FALSE(s.endedMidLine());
+  s.feed("DCIM recv file list\n", 20);
+  s.finish();
+  TEST_ASSERT_FALSE(s.endedMidLine());
+}
+
 // 0.9.8 review: only a raw line that can change the MCU's settings or clip
 // makes the UNPROMPTED guard forget its baseline; queries keep it.
 // 0.9.8 restore: the same streamed listing scan, for one exact name.
@@ -424,6 +657,16 @@ int main(int, char**) {
   RUN_TEST(test_slot_needs_exactly_two_digits);
   RUN_TEST(test_slot_split_reads_cr_and_last_line);
   RUN_TEST(test_slot_skips_names_unsafe_to_send);
+  RUN_TEST(test_slot_position_counts_clip_names_only);
+  RUN_TEST(test_slot_restart_forgets_the_first_read);
+  RUN_TEST(test_index_finder_takes_the_nth_clip_name);
+  RUN_TEST(test_index_finder_reaches_any_n);
+  RUN_TEST(test_index_finder_counts_finds_position_and_hands_names_on);
+  RUN_TEST(test_index_finder_skips_a_line_longer_than_a_clip_name);
+  RUN_TEST(test_index_finder_restart_counts_again);
+  RUN_TEST(test_finders_keep_the_first_clip_name);
+  RUN_TEST(test_finders_stop_where_the_next_listing_starts);
+  RUN_TEST(test_finders_tell_a_read_that_ended_inside_a_line);
   RUN_TEST(test_mcu_log_keeps_mculog_lines);
   RUN_TEST(test_mcu_log_line_split_across_reads);
   RUN_TEST(test_mcu_log_drops_replies_and_noise);
@@ -446,7 +689,7 @@ int main(int, char**) {
   RUN_TEST(test_parse_playinfo_empty_name);
   RUN_TEST(test_parse_playinfo_rejects_partial);
   RUN_TEST(test_parse_list);
-  RUN_TEST(test_parse_list_caps_at_catalog_max);
+  RUN_TEST(test_parse_list_has_no_cap);
   RUN_TEST(test_raw_mesh_allowlist);
   return UNITY_END();
 }

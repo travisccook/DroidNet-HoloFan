@@ -57,6 +57,7 @@ ListWork listWorkForRaw(const char* line) {
 ListWork listWorkForCmd(const holofan::Cmd& c) {
   switch (c.type) {
     case CmdType::BLUETOOTH: case CmdType::CATALOG_REFRESH: case CmdType::PLAY_SLOT:
+    case CmdType::PLAY_INDEX:                          // 0.9.23: reads the listing, as PLAY_SLOT
       return ListWork::LONG;
     default:
       return ListWork::ACTION;

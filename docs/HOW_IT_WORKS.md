@@ -95,7 +95,54 @@ MCU has been quiet for 300 ms (at most 3 s) after every action, which is why
 the mesh commands are queued and paced. Since 0.9.19 it also waits (at most
 3 s more) after a clip listing that filled its buffer or was still being
 printed at the timeout, and before it deletes the partial file of a failed
-upload (host-tested; not yet tried on a fan).
+upload (host-tested; not yet tried on a fan). Since 0.9.27 the mesh side
+buffers no listing: #HLFG, #HLFT and the catalog refresh (#HLFD's n=, the
+boot line's clip count, idx=) read it in 128-byte pieces as it arrives and
+keep only counts (the clip count, a clip's place) and #HLFD's one line, so
+they have no cap on the number of clips. Their limit is time: they see the
+names the MCU prints within about 4.5 s of an "s", about 100 KB at the
+link's 230400 baud (how fast the MCU lists a large card is not measured).
+The catalog refresh still waits that 1 s of quiet after a listing over 1 KB,
+and #HLFT / #HLFG wait for it before they read the listing a second time.
+A read ends at a quiet window (350 ms, the second read's 1 s), and a pause
+inside the listing (even inside a line) would end it early: the rest of
+that listing then comes first in the next read, which counts places from a
+clip further down. So a place (#HLFG's nth, idx=, the refresh's count)
+counts only from a read that begins at the card's first clip: one that
+starts after the MCU has answered get_playinfo or get_setting with nothing
+from it since (not the get_playinfo #HLFG and #HLFT ask, below; the bytes
+the read's own drain drops before its "s" count too; the answer is taken
+to mean that it has printed what came before: the MCU answering a line
+only then is untried), or whose first clip name is the one such a read
+began with. After a first read that started so and ended at a line end
+before any clip, the second read counts if the wait before it read no clip
+name and ended at a line end, and its own drain dropped nothing; a clip
+name that wait read is the card's first, and the second read counts only
+if it begins with it.
+#HLFG reads again when the first read does not count, and gives badindex
+rather than another clip when neither does; #HLFT plays the clip it found
+with idx=0 (at once when its first read found it on a whole line); the
+refresh keeps the count and line it had (err=timeout, idx=0); #HLFC and the
+refresh at the end of an upload ask get_playinfo first, twice if the first
+gets no answer. #HLFG and #HLFT right after another listing read of the
+fan's, with no answer between, ask get_playinfo first too, so an MCU that
+answers costs them no wait; only without an answer do they wait for 1 s of
+quiet, and no "s" goes to an MCU still printing after 3 s (nor does the
+refresh's wait after a listing over 1 KB count that listing as done when it
+ran to 3 s). That answer lifts only the wait: their read still counts only
+if its first clip name is the card's first clip as known, so an MCU that
+answers during a pause in its listing and prints the rest after it gets the
+clip asked for (after a second read) or badindex from #HLFG, never another
+clip; with none known (after a clip lease whose refresh got no answer, or a
+READY read that held no whole clip name) #HLFG gives badindex until a read
+after the PlayInfo poll starts clean. Counting stops where a read's first
+clip name comes again: that is the next listing (a card's clip names are
+unique). (0.9.27: host-tested; not yet tried on a fan; whether the MCU ever
+pauses inside its listing is untried.)
+Maintenance mode still reads the listing into 4 KB: GET /api/clips,
+DELETE's lookup and the uploads' exists check see about 100 names
+(docs/MAINTENANCE_API.md), and the console's raw "mcu s" (and #HLFX s)
+shows its first 1 KB. (0.9.27: host-tested; not yet tried on a fan.)
 
 At every power-up the MCU starts at volume 3, Bluetooth on, loop all, and a
 clip upload resets it to the same state; after an upload the firmware puts
@@ -110,7 +157,10 @@ A busy MCU can answer `s` with nothing, or only with the late `mculog:` line of
 the command before it. On 0.9.24 that left the fan with an empty clip list at
 one of three power-ups, right after it set the volume. Since 0.9.25 the fan
 asks again, up to three reads in all, when a listing brings no clip name: at
-every connect and for `#HLFT<NN>`.
+every connect and for `#HLFT<NN>` and `#HLFG<n>`. Since 0.9.27 a read again
+waits for the quiet first, as the listing check above does; at a connect, a
+read that ended inside a line (a pause in the first clip's line) is not read
+again. (Host-tested; not yet tried on a fan.)
 
 ## 4. Clip upload over SPI
 
@@ -342,7 +392,8 @@ does not fit waits until after the change, in its order.
     raw get_setting or get_playinfo                2.4 s    2 s when the MCU does not
                                                             answer
     raw s or md5; a catalog refresh, slot play     4.5 s    a long reply and up to 3 s
-    or Bluetooth switch the fan queued itself;              of settle
+    (#HLFT), index play (#HLFG, 0.9.27) or                  of settle
+    Bluetooth switch the fan queued itself;
     the first settings read after a clip lease
     (it also puts the volume, loop mode and
     brightness back)
@@ -397,6 +448,26 @@ task, before the lists of 2026-12-14 and the same after two of them (the
 30-entry list and the list with a maintenance session). It was not read in
 the boots of the 8- and 9-clip lists, the longest: the fan loses power each
 time the lift is lowered, so each list ran in a boot of its own.
+
+The 0.9.23 build (0.9.27 keeps its catalog code; its own sizes are not
+measured) has 5,632 bytes less static RAM than 0.9.22 (.bss 41,456
+bytes instead of 47,088; the heap grows by as much): the fan no longer keeps
+three copies of a 32-name catalog, only the clip count, one clip's name and
+place, the card's first clip name (the listing check above), and #HLFD's
+188-byte line (kept twice: by the controller and for the mesh task).
+.dram0.data, IRAM and the .noinit records did not move. Its image is
+848,224 bytes. The catalog refresh no longer puts a 1 KB reply buffer on
+the MCU task's stack (its frame is 464 bytes instead of 1,136, by the
+compiler's stack-usage report); the PlayInfo read and the settings read,
+each with a 1 KB buffer (frames of 1,344 and 1,184 bytes), are still the
+largest. #HLFC's get_playinfo, and the one #HLFG and #HLFT ask before a
+listing read that follows another, run under the command's frame (352
+bytes), about as deep as the PlayInfo read of the restore after a clip
+lease. The wait before #HLFT's and #HLFG's second read keeps a clip name
+finder on the stack (a frame of 272 bytes instead of 32), and the UART's
+read-only wait now hands what it reads on in pieces (its frames together
+256 bytes instead of 224). The second read then goes about 1 KB deep from
+the command's frame down, the PlayInfo read under the command about 1.8 KB.
 
 ## 9. Playback timing (bench, HoloFan 0.9.20)
 

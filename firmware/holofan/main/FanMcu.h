@@ -1,7 +1,7 @@
 // The MCU task: owns the UART1 link and the FanController, runs #HLF actions
 // from a queue, polls the MCU and pulses the GPIO3 heartbeat. The mesh task
-// talks to it only through fanMcuPost() and fanMcuSnapshot(), so a slow MCU
-// transaction never delays mesh ACKs.
+// talks to it only through fanMcuPost(), fanMcuSnapshot() and
+// fanMcuCatalogLine(), so a slow MCU transaction never delays mesh ACKs.
 #ifndef FAN_MCU_H
 #define FAN_MCU_H
 #include "ClipOps.h"
@@ -11,8 +11,11 @@
 void fanMcuStart();
 // Queue one action (any task). False if the queue is full (dropped).
 bool fanMcuPost(const holofan::Cmd& c);
-// Copy the latest status and catalog (any task; either pointer may be null).
-void fanMcuSnapshot(holofan::Status* status, holofan::Catalog* catalog);
+// Copy the latest status (any task).
+void fanMcuSnapshot(holofan::Status* status);
+// #HLFD's "#HL:FANDCIM n=.. 1=.. ..." line from the last catalog refresh
+// (any task; 0.9.23: n= is the card's clip count). Returns its length.
+int fanMcuCatalogLine(char* out, size_t size);
 // The MCU has answered get_setting since boot (OTA validity gate).
 bool fanMcuAnswered();
 // Right before a planned esp_restart(): hold the MCU link lines idle-high

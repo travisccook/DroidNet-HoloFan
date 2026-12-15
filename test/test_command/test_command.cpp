@@ -189,7 +189,7 @@ void test_numbers_are_digits_only_to_the_end() {
   expect("#HLFG1", CmdType::PLAY_INDEX, 1);
   expect("#HLFG32", CmdType::PLAY_INDEX, 32);
   expect("#HLFG03", CmdType::PLAY_INDEX, 3);        // leading zeros as #HLFT takes them
-  expect("#HLFG999", CmdType::PLAY_INDEX, 999);     // out of the catalog: err=badindex, from the controller
+  expect("#HLFG999", CmdType::PLAY_INDEX, 999);     // past the card's clips: err=badindex, from the controller
   for (int v = 1; v <= 3; v++) {
     char line[8];
     snprintf(line, sizeof(line), "#HLFV%d", v);

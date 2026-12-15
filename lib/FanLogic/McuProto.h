@@ -81,10 +81,28 @@ class SlotFinder {
   explicit SlotFinder(const char* exact) : slot_(-1), exact_(exact) {}
   void feed(const char* b, size_t n);
   void finish();
+  // 0.9.23: forget what was read, so a second read (after a gap in the
+  // listing) starts again from its first line.
+  void restart();
   bool found() const { return found_; }
   // 0.9.25: the listing had a clip name in it, the one looked for or not.
   bool sawClip() const { return sawClip_; }
   const char* name() const { return name_; }
+  // 0.9.23: the found name's place among the listing's clip names
+  // (isClipName), 1-based; 0 when nothing was found (or the exact name found
+  // is no clip name). #HLFS idx=.
+  int position() const { return pos_; }
+  // 0.9.23: the first clip name read ("" before one), the found one at the
+  // latest: FanController tells by it a read that began at the listing's
+  // first clip from one that began with the rest of an earlier listing. That
+  // name read again is the next listing's start (a card's clip names are
+  // unique): nothing after it is looked at.
+  const char* first() const { return first_; }
+  // 0.9.23 (review 2026-12, third): finish() took a last line that no line
+  // end closed: the read ended inside a line (at a pause, say), so its last
+  // piece may be part of a longer line. Only of the bytes looked at: nothing
+  // after the found name is.
+  bool endedMidLine() const { return midLine_; }
   static void feedThunk(void* ctx, const char* b, size_t n) { static_cast<SlotFinder*>(ctx)->feed(b, n); }
 
  private:
@@ -97,6 +115,57 @@ class SlotFinder {
   char name_[holofan::CLIP_NAME_MAX + 1] = {0};
   bool found_ = false;
   bool sawClip_ = false;
+  int seen_ = 0;                       // clip names read so far, the found one included
+  int pos_ = 0;
+  char first_[holofan::CLIP_NAME_MAX + 1] = {0};
+  bool done_ = false;                  // first_ came again: the next listing
+  bool midLine_ = false;               // finish() found a line without its end
+};
+
+// #HLFG<n> and the catalog refresh (0.9.23): the clip names (isClipName) of
+// a streamed "s" listing, in listing order, read as SlotFinder reads lines
+// (LF or CR ends one; finish() takes a last line without one; a line longer
+// than a clip name is skipped whole). It counts them, keeps the nth when
+// nth >= 1, finds the 1-based position of `want` when given (its first
+// match), and hands every name to `sink` when given (#HLFD's line). No other
+// name is kept, so a listing of any length needs no buffer and no cap.
+class IndexFinder {
+ public:
+  using Sink = void (*)(void* ctx, const char* name);
+  explicit IndexFinder(int nth, const char* want = nullptr, Sink sink = nullptr, void* sinkCtx = nullptr)
+      : nth_(nth), want_(want), sink_(sink), sinkCtx_(sinkCtx) {}
+  void feed(const char* b, size_t n);
+  void finish();
+  // Forget what was read: a second read counts from the first name again
+  // (a sink would be handed the names again).
+  void restart();
+  int  count() const { return count_; }
+  bool found() const { return found_; }             // the nth name was read
+  const char* name() const { return name_; }        // the nth name, "" until found
+  int  position() const { return pos_; }            // want's position, 0 = not listed
+  // 0.9.23: the first clip name read, "" before one; read again, it is the
+  // next listing's start, and nothing after it is counted (as SlotFinder).
+  const char* first() const { return first_; }
+  // 0.9.23: finish() took a last line that no line end closed (as SlotFinder).
+  bool endedMidLine() const { return midLine_; }
+  static void feedThunk(void* ctx, const char* b, size_t n) { static_cast<IndexFinder*>(ctx)->feed(b, n); }
+
+ private:
+  void endLine();
+  int nth_;
+  const char* want_;
+  Sink sink_;
+  void* sinkCtx_;
+  char cur_[holofan::CLIP_NAME_MAX + 1] = {0};
+  size_t len_ = 0;
+  bool over_ = false;                  // the line is longer than a clip name may be
+  char name_[holofan::CLIP_NAME_MAX + 1] = {0};
+  bool found_ = false;
+  int count_ = 0;
+  int pos_ = 0;
+  char first_[holofan::CLIP_NAME_MAX + 1] = {0};
+  bool done_ = false;                  // first_ came again: the next listing
+  bool midLine_ = false;               // finish() found a line without its end
 };
 
 // #HLFH (0.9.22): SlotFinder's rule for every distinct slot of a list at
@@ -132,7 +201,7 @@ class SlotNames {
   uint8_t found_[13] = {0};            // one bit per slot 0..99
 };
 
-// A clip name we can put on the wire and keep in the catalog: 5..63 bytes of
+// A clip name we can put on the wire and in a mesh reply: 5..63 bytes of
 // 0x21..0x7E except '^' (the mesh reply delimiter), ending in ".bin".
 bool isClipName(const char* s);
 
@@ -157,14 +226,9 @@ struct PlayInfo {
 };
 bool parsePlayInfo(const char* buf, PlayInfo& out);
 
-// The "s" (list) reply: one name per line, CR/LF tolerated. Keeps lines that
-// pass isClipName() (so "mculog:" lines and headers drop out), in order, up
-// to CATALOG_MAX. Returns the count kept.
-int parseList(const char* buf, holofan::Catalog& out);
-
-// Iterate the "s" reply: advance p past the next line that passes
-// isClipName() and copy it into out (size >= holofan::CLIP_NAME_MAX + 1).
-// False when no such line is left. No count cap (stock allows 100 clips).
+// Iterate a buffered "s" reply (the maintenance API's listing): advance p past
+// the next line that passes isClipName() and copy it into out (size >=
+// holofan::CLIP_NAME_MAX + 1). False when no such line is left. No count cap.
 bool nextClipName(const char*& p, char* out, size_t size);
 
 // Append n bytes of s to the bench trace in buf (`size` bytes, `len` in use,

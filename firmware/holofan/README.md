@@ -175,6 +175,62 @@ the code is meant to do, not a result. Start with ./build.sh.
           tools/bench/ota_fan.sh                    still OTAs (its 60 s poll covers a
                                                     20 s hold plus the join)
 
+## 0.9.27: not yet tried on a fan
+
+0.9.27 is 0.9.26 with the work first built as 0.9.23, never released
+(no 32-clip limit: #HLFG<n> plays the nth clip of the card listing,
+#HLFD's n= is the card's count, idx= is the place a listing read found,
+#HLFT / #HLFG let the first listing finish and read it once more before
+noslot / badindex, a place counts only from a read that begins at the
+card's first clip, which for #HLFC's read and the one at the end of an
+upload rests on the MCU answering a query only once it has printed a
+listing before it (untried), and right after another listing read #HLFT /
+#HLFG ask get_playinfo first instead of waiting 1 s, with their read still
+checked against the card's first clip) has passed the native tests and
+builds with ESP-IDF. It has not run on a fan.
+The EXPECT column is what the code is meant to do, not a result. A card with
+more than 32 clips (a listing over 1 KB) shows the most.
+
+    STEP  WHAT                                      EXPECT
+    ----  ----------------------------------------  ----------------------------------------
+    G1    OTA from 0.9.22, then #HLI and #HLFQ      HoloFan 0.9.27; the boot line's "MCU
+                                                    READY: N clips" is the card's count;
+                                                    hwm=<mcu> not below 0.9.22's
+    G2    #HLFD                                     n= the card's count (GET /api/clips in
+                                                    maintenance, on a card it lists whole:
+                                                    about 100 names), names from 1= in the
+                                                    card's order, one mesh line
+    G3    #HLFG<n> for the last clip on the card,   that clip plays; #HLFS err=none and
+          and for one past the 32nd                 idx=<n>
+    G4    #HLFG<count+1>, then #HLFT of a slot      nothing plays; err=badindex, then
+          the card does not have                    err=noslot. Each reads the listing
+                                                    twice, with a 1 s wait between: noslot
+                                                    about 2 s plus one listing's time
+                                                    later than on 0.9.22; badindex about
+                                                    2.4 s plus two listings' time after
+                                                    the command (0.9.22 answered it at
+                                                    once, from its catalog)
+    G5    #HLFT<NN> of the clip listed last;        it plays, idx= its place; after #HLFN
+          then #HLFN, #HLFS, #HLFC, #HLFS           idx=0, after #HLFC its place again
+    G6    F6 above (#HLFC, #HLFT, console "mcu s"   the command after each is still
+          on a listing over 1 KB)                   answered right; #HLFS err=none
+    G7    a clip list (L2)                          as on 0.9.22
+    G8    #HLFC, then at once (within 1 s)          that clip plays, #HLFS err=none and
+          #HLFG<n> for a clip past the 32nd; the    idx=<n>; or nothing plays and
+          same right after an upload ends (its      err=badindex. Never another clip.
+          refresh); then #HLFC and at once          #HLFT: its clip plays, idx= its
+          #HLFT<NN> of a clip past the 32nd         place or 0, never another number.
+          This also tries what #HLFC's read rests   #HLFD after #HLFC: 1= the card's
+          on (untried): the MCU answers             first clip. Another 1=, clip or
+          get_playinfo only once it has printed     number: the MCU may answer
+          a listing. A listing that never pauses    get_playinfo mid-listing. A pause
+          shows nothing of it.                      shows as #HLFD n= short of the
+                                                    card's count after #HLFC
+    G9    #HLFC, then at once (within 1 s)          the clip starts about as soon after
+          #HLFT<NN>; the same as show control       #HLFT as on 0.9.22 (the fan asks
+          sends it: power-up, READY, #HLFT. Time    get_playinfo first, no 1 s wait);
+          the start against 0.9.22's                #HLFS idx= its place
+
 ## 0.9.22 on a fan
 
 0.9.22 (clip lists: #HLFH, #HLFF, #HLFI and the [list] lines;

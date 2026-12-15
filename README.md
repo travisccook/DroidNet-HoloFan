@@ -103,7 +103,11 @@ build of DroidNet Signal Booster, the fan's ESP restarted on a brownout
 0.9.22 keeps a catalog of at most 32 clip names: with 33 clips on the
 card, #HLFD answered n=0 and #HLFS idx=0, so #HLFG and #HLFD are no use
 past 32 clips. #HLFT, clip lists, next / previous and loop all play every
-clip. 0.9.23 (not yet released) drops the 32-name catalog.
+clip. 0.9.27 (not yet run on a fan) drops the 32-name catalog.
+
+Firmware 0.9.27 (0.9.26 with the work first built as 0.9.23: no 32-clip
+limit, #HLFG, #HLFD and idx= read the card listing; firmware/holofan/README.md,
+"0.9.27: not yet tried on a fan") has not yet run on a fan.
 
 ---
 
@@ -344,8 +348,8 @@ about three actions a second: the fan's controller needs time between them.
 
 Playback:
 
-    #HLFG<n>        play clip n of the clip list (1-based, the order of #HLFD;
-                    at most 32 clips on the card in 0.9.22)
+    #HLFG<n>        play the nth clip on the card (1-based, the order of
+                    #HLFD; any n the card has, since 0.9.27)
     #HLFT<NN>       play the clip whose name starts with NN- or NN_ (0-99),
                     e.g. #HLFT03 for 03-Stars.bin
     #HLFP           pause

@@ -104,7 +104,7 @@ bool McuLogLines::take(char* out, size_t size) {
 }
 
 void SlotFinder::feed(const char* b, size_t n) {
-  for (size_t i = 0; i < n && !found_; i++) {
+  for (size_t i = 0; i < n && !found_ && !done_; i++) {
     char c = b[i];
     if (c == '\n' || c == '\r') { endLine(); continue; }
     if (len_ < holofan::CLIP_NAME_MAX) cur_[len_++] = c;
@@ -112,19 +112,90 @@ void SlotFinder::feed(const char* b, size_t n) {
   }
 }
 
-void SlotFinder::finish() { endLine(); }
+void SlotFinder::finish() {
+  midLine_ = len_ > 0 || over_;
+  endLine();
+}
+
+void SlotFinder::restart() {
+  len_ = 0;
+  over_ = false;
+  midLine_ = false;
+  name_[0] = '\0';
+  found_ = false;
+  seen_ = 0;
+  pos_ = 0;
+  first_[0] = '\0';
+  done_ = false;
+  sawClip_ = false;
+}
 
 void SlotFinder::endLine() {
   cur_[len_] = '\0';
   if (!over_ && isClipName(cur_)) sawClip_ = true;
-  if (!found_ && !over_ && exact_ && strcmp(cur_, exact_) == 0) {
+  const bool clip = !found_ && !done_ && !over_ && isClipName(cur_);   // 0.9.23: counted for position()
+  if (clip && seen_ > 0 && strcmp(cur_, first_) == 0) {   // the next listing starts: nothing more to find
+    done_ = true;
+    len_ = 0;
+    return;
+  }
+  if (clip && ++seen_ == 1) memcpy(first_, cur_, len_ + 1);
+  if (!found_ && !done_ && !over_ && exact_ && strcmp(cur_, exact_) == 0) {
     memcpy(name_, cur_, len_ + 1);
     found_ = true;
+    pos_ = clip ? seen_ : 0;
   }
   // slot_ >= 0: the exact-name finder (slot_ -1) must never match a line clipLineSlot refuses.
-  if (!found_ && !over_ && slot_ >= 0 && clipLineSlot(cur_) == slot_) {
+  if (!found_ && !done_ && !over_ && slot_ >= 0 && clipLineSlot(cur_) == slot_) {
     memcpy(name_, cur_, len_ + 1);
     found_ = true;
+    pos_ = seen_;                                      // clipLineSlot implies isClipName
+  }
+  len_ = 0;
+  over_ = false;
+}
+
+void IndexFinder::feed(const char* b, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    char c = b[i];
+    if (c == '\n' || c == '\r') { endLine(); continue; }
+    if (len_ < holofan::CLIP_NAME_MAX) cur_[len_++] = c;
+    else over_ = true;
+  }
+}
+
+void IndexFinder::finish() {
+  midLine_ = len_ > 0 || over_;
+  endLine();
+}
+
+void IndexFinder::restart() {
+  len_ = 0;
+  over_ = false;
+  midLine_ = false;
+  name_[0] = '\0';
+  found_ = false;
+  count_ = 0;
+  pos_ = 0;
+  first_[0] = '\0';
+  done_ = false;
+}
+
+void IndexFinder::endLine() {
+  cur_[len_] = '\0';
+  if (!done_ && !over_ && isClipName(cur_)) {
+    if (count_ > 0 && strcmp(cur_, first_) == 0) {   // the next listing starts: count no further
+      done_ = true;
+      len_ = 0;
+      return;
+    }
+    if (++count_ == 1) memcpy(first_, cur_, len_ + 1);
+    if (count_ == nth_) {
+      memcpy(name_, cur_, len_ + 1);
+      found_ = true;
+    }
+    if (want_ && pos_ == 0 && strcmp(cur_, want_) == 0) pos_ = count_;
+    if (sink_) sink_(sinkCtx_, cur_);
   }
   len_ = 0;
   over_ = false;
@@ -273,15 +344,6 @@ bool nextClipName(const char*& p, char* out, size_t size) {
     }
   }
   return false;
-}
-
-int parseList(const char* buf, holofan::Catalog& out) {
-  out.count = 0;
-  const char* p = buf;
-  char name[holofan::CLIP_NAME_MAX + 1];
-  while (out.count < holofan::CATALOG_MAX && nextClipName(p, name, sizeof(name)))
-    strcpy(out.entries[out.count++].name, name);
-  return out.count;
 }
 
 size_t traceAppend(char* buf, size_t size, size_t len, const char* s, size_t n) {

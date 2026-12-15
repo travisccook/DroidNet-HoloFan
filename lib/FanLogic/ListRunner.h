@@ -81,8 +81,8 @@ uint32_t listRoomMs(ListWork w);
 // A raw MCU line ("<cmd> [args]", leading spaces skipped): get_setting and
 // get_playinfo are RAW; s and md5 LONG; anything else ACTION.
 ListWork listWorkForRaw(const char* line);
-// A command the fan queued itself: BLUETOOTH, CATALOG_REFRESH and PLAY_SLOT
-// are LONG; anything else ACTION.
+// A command the fan queued itself: BLUETOOTH, CATALOG_REFRESH, PLAY_SLOT and
+// (0.9.23: it reads the listing too) PLAY_INDEX are LONG; anything else ACTION.
 ListWork listWorkForCmd(const holofan::Cmd& c);
 // The [mcu] mirror: a "play file" line while own > 0 is one a list "t"
 // produced: own - 1, and true (drop it). Otherwise false, own unchanged.
