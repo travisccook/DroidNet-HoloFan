@@ -97,6 +97,11 @@ constexpr int      SETTING_TRIES = 21;          // stock: give up after 21 get_s
 constexpr uint32_t SETTING_TIMEOUT_MS = 400;
 constexpr uint32_t PLAYINFO_TIMEOUT_MS = 300;
 constexpr uint32_t LIST_TIMEOUT_MS = 1500;
+// 0.9.25: an "s" that brings no clip name at all (silence, or only a late
+// "mculog:" line) is asked again, this many reads in all. On a fan with 47
+// clips (0.9.24, 2026-12-14) the read after a power-up's volume change did so
+// once in three power-ups.
+constexpr int      LIST_READS = 3;
 constexpr uint32_t POLL_MS = 3000;              // idle poll cadence
 constexpr uint32_t QUICK_POLL_MS = 300;         // refresh soon after a playback command
 constexpr uint32_t NOMCU_RETRY_MS = 10000;      // NOMCU: one get_setting try this often

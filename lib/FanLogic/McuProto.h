@@ -82,6 +82,8 @@ class SlotFinder {
   void feed(const char* b, size_t n);
   void finish();
   bool found() const { return found_; }
+  // 0.9.25: the listing had a clip name in it, the one looked for or not.
+  bool sawClip() const { return sawClip_; }
   const char* name() const { return name_; }
   static void feedThunk(void* ctx, const char* b, size_t n) { static_cast<SlotFinder*>(ctx)->feed(b, n); }
 
@@ -94,6 +96,7 @@ class SlotFinder {
   bool over_ = false;                  // the line is longer than a clip name may be
   char name_[holofan::CLIP_NAME_MAX + 1] = {0};
   bool found_ = false;
+  bool sawClip_ = false;
 };
 
 // #HLFH (0.9.22): SlotFinder's rule for every distinct slot of a list at

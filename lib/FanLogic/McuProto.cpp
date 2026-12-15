@@ -116,6 +116,7 @@ void SlotFinder::finish() { endLine(); }
 
 void SlotFinder::endLine() {
   cur_[len_] = '\0';
+  if (!over_ && isClipName(cur_)) sawClip_ = true;
   if (!found_ && !over_ && exact_ && strcmp(cur_, exact_) == 0) {
     memcpy(name_, cur_, len_ + 1);
     found_ = true;

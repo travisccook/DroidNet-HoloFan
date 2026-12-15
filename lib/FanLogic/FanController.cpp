@@ -353,13 +353,22 @@ void FanController::switchBleIfDue() {
 void FanController::refreshCatalog() {
   char line[MCU_LINE_MAX], reply[REPLY_BUF] = {0};
   if (buildLine("s", nullptr, 0, line, sizeof(line)) < 0) return;
-  int n = link_.transact(line, nullptr, LIST_TIMEOUT_MS, reply, sizeof(reply));
-  if (n <= 0) {
+  bool answered = false;
+  char name[holofan::CLIP_NAME_MAX + 1];
+  for (int i = 0; i < LIST_READS; i++) {
+    if (i) settle(QUERY_SETTLE_QUIET_MS, QUERY_SETTLE_MAX_MS);   // the MCU was busy: let it finish
+    int n = link_.transact(line, nullptr, LIST_TIMEOUT_MS, reply, sizeof(reply));
+    if (n <= 0) continue;
+    answered = true;
+    settleIfCut(link_, n, sizeof(reply));   // a listing longer than the buffer is still being printed
+    const char* p = reply;
+    if (nextClipName(p, name, sizeof(name))) break;
+  }
+  if (!answered) {
     setErr("timeout");                 // keep the old catalog
     return;
   }
-  settleIfCut(link_, n, sizeof(reply));   // a listing longer than the buffer is still being printed
-  parseList(reply, cat_);
+  parseList(reply, cat_);              // no name in any answer: an empty card
   updateIndex();
   setErr("none");
 }
@@ -598,9 +607,13 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       char line[MCU_LINE_MAX];
       if (buildLine("s", nullptr, 0, line, sizeof(line)) < 0) return;
       SlotFinder f(c.param);
-      if (link_.transactChunks(line, LIST_TIMEOUT_MS, &SlotFinder::feedThunk, &f) <= 0) { setErr("timeout"); return; }
-      f.finish();
-      if (!f.found()) { setErr("noslot"); return; }
+      bool answered = false;
+      for (int i = 0; i < LIST_READS && !f.sawClip(); i++) {   // no name at all: the MCU was busy, ask again
+        if (i) settle(QUERY_SETTLE_QUIET_MS, QUERY_SETTLE_MAX_MS);
+        if (link_.transactChunks(line, LIST_TIMEOUT_MS, &SlotFinder::feedThunk, &f) > 0) answered = true;
+        f.finish();
+      }
+      if (!f.found()) { setErr(answered ? "noslot" : "timeout"); return; }
       playback = act("t", f.name());               // "t" only, as PLAY_INDEX
       break;
     }

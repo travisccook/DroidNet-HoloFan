@@ -104,6 +104,12 @@ the saved choice. Since 0.9.24 the firmware sets volume 1 as soon as the MCU
 answers (host-tested; not yet tried on a fan); until then, for the first
 moments after power-up, the MCU plays at 3.
 
+A busy MCU can answer `s` with nothing, or only with the late `mculog:` line of
+the command before it. On 0.9.24 that left the fan with an empty clip list at
+one of three power-ups, right after it set the volume. Since 0.9.25 the fan
+asks again, up to three reads in all, when a listing brings no clip name: at
+every connect and for `#HLFT<NN>`.
+
 ## 4. Clip upload over SPI
 
 SPI2 in mode 0 at 40 MHz: MOSI GPIO7, MISO GPIO2, SCLK GPIO6, hardware chip

@@ -19,6 +19,7 @@ class FakeMcu : public McuLink {
   bool alive = true;
   std::string setting = "setting on all 2 3 164 F-S12\n";
   std::string playinfo = "PlayInfo \"02-Name.bin\" playing 8 24\n";
+  std::vector<std::string> listFirst;   // what the next "s" get instead of `list`, one each (MCU busy)
   std::string list = "02-Name.bin\n03-Name.bin\n04-Name.bin\n05-Name.bin\n";
   bool sendOk = true;
   int wakes = 0;
@@ -62,7 +63,10 @@ class FakeMcu : public McuLink {
         else r = setting;
       }
       else if (strcmp(line, "get_playinfo\n") == 0) r = playinfo;
-      else if (strcmp(line, "s\n") == 0) r = list;
+      else if (strcmp(line, "s\n") == 0) {
+        r = listFirst.empty() ? list : listFirst.front();
+        if (!listFirst.empty()) listFirst.erase(listFirst.begin());
+      }
     }
     (void)needle;
     snprintf(reply, size, "%s", r.c_str());
@@ -1234,6 +1238,57 @@ void test_catalog_refresh() {
   TEST_ASSERT_EQUAL(0, fan->status().fileIndex);   // 02-Name.bin is no longer listed
 }
 
+// 0.9.25: seen on a fan, "MCU READY: 0 clips" after a power-up with 47 clips
+// on the card: the read after the volume change brought no name.
+void test_begin_asks_again_for_a_listing_without_names() {
+  mcu->listFirst = {"", "mculog:volume.\n"};
+  fan->begin(0);
+  TEST_ASSERT_EQUAL(4, fan->catalog().count);
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+  TEST_ASSERT_EQUAL(3, mcu->count("s\n"));
+  TEST_ASSERT_TRUE(mcu->settledAfter(mcu->indexOf("s\n", 0)));
+  TEST_ASSERT_TRUE(mcu->settledAfter(mcu->indexOf("s\n", 1)));
+}
+
+void test_begin_reads_a_good_listing_once() {
+  fan->begin(0);
+  TEST_ASSERT_EQUAL(1, mcu->count("s\n"));
+}
+
+// An empty card answers without a name every time: no clips, and no error.
+void test_an_empty_card_is_believed_after_three_reads() {
+  mcu->list = "mculog:list.\n";
+  fan->begin(0);
+  TEST_ASSERT_EQUAL(0, fan->catalog().count);
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+  TEST_ASSERT_EQUAL(3, mcu->count("s\n"));
+}
+
+void test_play_slot_asks_again_for_a_listing_without_names() {
+  fan->begin(0);
+  mcu->listFirst = {"mculog:volume.\n", ""};
+  run(CmdType::PLAY_SLOT, 4);
+  TEST_ASSERT_EQUAL_STRING("t 04-Name.bin\n", mcu->last().c_str());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+}
+
+void test_play_slot_without_any_listing_is_timeout() {
+  fan->begin(0);
+  mcu->list = "";
+  run(CmdType::PLAY_SLOT, 4);
+  TEST_ASSERT_EQUAL_STRING("timeout", fan->status().err);
+  TEST_ASSERT_EQUAL(0, mcu->count("t 04-Name.bin\n"));
+}
+
+// A listing with names but not this one is final: one read, as before.
+void test_play_slot_missing_reads_once() {
+  fan->begin(0);
+  int before = mcu->count("s\n");
+  run(CmdType::PLAY_SLOT, 77);
+  TEST_ASSERT_EQUAL_STRING("noslot", fan->status().err);
+  TEST_ASSERT_EQUAL(before + 1, mcu->count("s\n"));
+}
+
 // No answer to "s": keep the catalog we had.
 void test_catalog_refresh_timeout_keeps_old() {
   fan->begin(0);
@@ -1455,6 +1510,12 @@ int main(int, char**) {
   RUN_TEST(test_actions_let_the_mcu_settle);
   RUN_TEST(test_play_slot_plays_the_matching_name);
   RUN_TEST(test_play_slot_missing_is_noslot);
+  RUN_TEST(test_begin_asks_again_for_a_listing_without_names);
+  RUN_TEST(test_begin_reads_a_good_listing_once);
+  RUN_TEST(test_an_empty_card_is_believed_after_three_reads);
+  RUN_TEST(test_play_slot_asks_again_for_a_listing_without_names);
+  RUN_TEST(test_play_slot_without_any_listing_is_timeout);
+  RUN_TEST(test_play_slot_missing_reads_once);
   RUN_TEST(test_play_slot_reaches_past_the_catalog);
   RUN_TEST(test_play_slot_needs_the_mcu);
   RUN_TEST(test_catalog_longer_than_the_reply_buffer_is_drained_first);
