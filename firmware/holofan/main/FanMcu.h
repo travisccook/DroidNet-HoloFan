@@ -57,8 +57,14 @@ bool fanMcuReady();
 // UART traffic and heartbeat until fanMcuRelease(). Null if the UART never
 // came up or the lease was not free within timeoutMs.
 fanlogic::McuLink* fanMcuLease(uint32_t timeoutMs);
-// Give the link back; `refresh` queues a catalog refresh (as #HLFC).
+// Give the link back; `refresh`: the card changed, so a catalog refresh (as
+// #HLFC) is owed, queued by fanMcuMaintEnded() (0.9.28).
 void fanMcuRelease(bool refresh);
+
+// Back on the mesh after maintenance: the card reread the session's clip
+// leases owe, once (0.9.28; a reread during the session held the link past
+// DroidNet's wait for its next request).
+void fanMcuMaintEnded();
 // The SPI2 path, set up on first use with `cfg` (this upload's clock: the
 // device is re-added when it differs from the last one); null if the
 // driver failed. Lease holder only.

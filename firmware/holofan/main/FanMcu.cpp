@@ -1,3 +1,4 @@
+#include "MaintStart.h"
 #include "FanMcu.h"
 #include <atomic>
 #include <stdio.h>
@@ -37,7 +38,8 @@ static McuUart           s_link;
 static fanlogic::FanController s_fan(s_link);
 static McuSpi            s_spi;
 static char              s_trace[1536] = "";   // the last clip lease's MCU conversation (0.8.6: was 3 KB; heap is tight)
-static SemaphoreHandle_t s_linkLock = nullptr;   // the MCU task per iteration, or a clip lease
+static SemaphoreHandle_t s_linkLock = nullptr;
+static fanlogic::LeaseReread s_reread;          // the card reread a clip lease owes (0.9.28)   // the MCU task per iteration, or a clip lease
 static std::atomic<bool> s_linkUp{false};
 // 0.9.22: the clip list's runner (MCU task, inside the link lock). All zero
 // (.bss) until fanMcuStart attaches it; the mailbox it shares with the mesh
@@ -385,7 +387,11 @@ void fanMcuRelease(bool refresh) {
   // start still in the queue is left to the runner (busy in maintenance).
   fanMeshListEnd(holofan::ListWhy::UPLOAD, false);
   xSemaphoreGive(s_linkLock);
-  if (refresh) fanMcuPost(holofan::Cmd(holofan::CmdType::CATALOG_REFRESH, 0));
+  s_reread.leaseEnded(refresh);                   // 0.9.28: reread at the return to the mesh, not now
+}
+
+void fanMcuMaintEnded() {
+  if (s_reread.takeAtReturn()) fanMcuPost(holofan::Cmd(holofan::CmdType::CATALOG_REFRESH, 0));
 }
 
 fanlogic::ClipSpi* fanMcuSpi(const fanlogic::SpiConfig& cfg) {

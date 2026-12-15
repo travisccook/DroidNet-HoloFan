@@ -616,6 +616,7 @@ static void maintLoop() {
       s_leaveWhy = fanlogic::MaintLeave::NONE;
       s_serveFailed = false;
       maintidf::stop();
+      fanMcuMaintEnded();                            // 0.9.28: the card reread the session's uploads owe
       if (radioStart()) s_node.rejoin();   // retried from the mesh task's loop if it fails
       fanlogic::termRecordSetMaint(s_termRec, false);
       if (fanlogic::maintVolumeValid(s_mv)) { s_mvDue = true; s_mvAt = nowMs() + MAINT_VOLUME_BACK_MS; }

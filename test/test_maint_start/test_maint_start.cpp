@@ -337,6 +337,21 @@ void test_constants() {
   TEST_ASSERT_EQUAL_UINT32(600000, MAINT_IDLE_MS);
 }
 
+// 0.9.28: the card reread a clip lease owes waits for the return to the mesh
+// (a reread right after an upload held the MCU link past DroidNet's 5 s wait
+// for GET /api/clips); owed once however many leases changed the card.
+static void test_lease_reread_waits_for_the_mesh() {
+  fanlogic::LeaseReread r;
+  TEST_ASSERT_FALSE(r.takeAtReturn());          // nothing leased: nothing owed
+  r.leaseEnded(false);
+  TEST_ASSERT_FALSE(r.takeAtReturn());          // a lease that changed nothing
+  r.leaseEnded(true);
+  r.leaseEnded(false);
+  r.leaseEnded(true);
+  TEST_ASSERT_TRUE(r.takeAtReturn());           // owed once
+  TEST_ASSERT_FALSE(r.takeAtReturn());          // and taken
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_nothing_held_at_boot);
@@ -367,5 +382,6 @@ int main(int, char**) {
   RUN_TEST(test_idle_across_the_uptime_wrap);
   RUN_TEST(test_return_lines);
   RUN_TEST(test_constants);
+  RUN_TEST(test_lease_reread_waits_for_the_mesh);
   return UNITY_END();
 }

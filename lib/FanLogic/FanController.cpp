@@ -941,7 +941,8 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       if (act(c.param ? "a" : "b")) st_.switcher = c.param ? 1 : 0;
       break;
     case CmdType::CATALOG_REFRESH:
-      // #HLFC and the end of a clip lease (READY's refresh comes right after an
+      // #HLFC and the return to the mesh after a session whose clip leases
+      // changed the card (0.9.28; READY's refresh comes right after an
       // answer): get_playinfo first, unless the MCU has answered since our
       // last "s". It answers only once it has printed any listing before (an
       // upload's, a clip list's, a raw "s"; untried on a fan, docs/

@@ -13,6 +13,7 @@
 // started itself (console, three power cycles) keep no limit.
 #ifndef FANLOGIC_MAINT_START_H
 #define FANLOGIC_MAINT_START_H
+#include <atomic>
 #include <stdint.h>
 
 namespace fanlogic {
@@ -128,6 +129,21 @@ inline const char* maintReturnLine(MaintLeave why) {
     default: return "[maint] returning to mesh";
   }
 }
+
+// The card reread a clip lease owes (0.9.28). It waits for the return to the
+// mesh: run right after an upload (two play reads, then up to LIST_READS
+// listings of the card), it held the MCU link past the 5 s DroidNet gives
+// GET /api/clips, the request every Sync makes next. Owed once, however
+// many uploads and deletes a session made. Set by the HTTP task, taken by
+// the mesh task.
+class LeaseReread {
+ public:
+  void leaseEnded(bool changed) { if (changed) owed_.store(true); }
+  bool takeAtReturn() { return owed_.exchange(false); }
+
+ private:
+  std::atomic<bool> owed_{false};
+};
 
 }  // namespace fanlogic
 #endif

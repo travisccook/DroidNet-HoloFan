@@ -87,6 +87,12 @@ The node returns to the mesh (3 boot announces, heartbeat, WDP adverts) on:
 - a power cycle;
 - HoloFan 0.9.21 only: nobody using a session that a WCB started (below).
 
+HoloFan 0.9.28: a session that uploaded or deleted a clip rereads the card
+once, as #HLFC does, when the fan is back on the mesh. Before 0.9.28 that
+reread ran right after each upload or delete and held the MCU for several
+seconds, so the next request (DroidNet's GET /api/clips) waited past its 5 s
+socket timeout. The clip routes themselves list the card as before.
+
 HoloFan 0.9.21 only: a restart also ends maintenance, and the fan tells the
 WCB that last commanded it: "[fan] restarted (rst=N), in maintenance", or
 "[fan] restarted after an OTA or restart (rst=3)" after the reboot that ends
