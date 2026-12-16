@@ -165,6 +165,16 @@ silent MCU can then hold a connect or `#HLFC` for up to about 13 s and
 `#HLFT` / `#HLFG` for up to about 5.5 s before err=timeout (worked out from
 the waits, not measured). (Host-tested; not yet tried on a fan.)
 
+Since 0.9.29 `#HLFT<NN>` plays without reading the card first. Every whole
+listing read (at connect, `#HLFC`, the return to the mesh after an upload)
+keeps the card's names by slot, and `#HLFT` plays the kept name straight
+away; on the droid each read before a play cost about 0.6 s. A clip lease
+that changed the card drops the kept names, so the plays after it read the
+card as before until the next whole read. A slot the kept names lack is
+looked for on the card as before. A `t` now goes on as soon as the MCU says
+`mculog:play file.` (as a clip list's does), so that line reaches the WCB as
+the clip starts instead of after a 300 ms settle.
+
 ## 4. Clip upload over SPI
 
 SPI2 in mode 0 at 40 MHz: MOSI GPIO7, MISO GPIO2, SCLK GPIO6, hardware chip

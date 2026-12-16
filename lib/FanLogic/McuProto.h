@@ -198,6 +198,37 @@ class SlotNames {
   uint8_t found_[13] = {0};            // one bit per slot 0..99
 };
 
+// 0.9.29: the card's clip names by slot (clipLineSlot), from the last whole
+// listing read (READY's, #HLFC's, the return to the mesh after an upload),
+// so #HLFT plays without reading the card again (each read cost ~0.6 s on
+// the droid, 2026-12-16). Names go in listing order, as the finders count
+// them; a slot keeps the first name with its number, as SlotFinder finds it.
+// Only a read that began at the card's first clip is kept (commit(true)); a
+// clip lease that changed the card clears it. A name with no room left in
+// the pool is not kept: #HLFT reads the card for that slot, as before.
+class SlotBook {
+ public:
+  void clear();                                    // nothing known
+  void begin();                                    // a read starts: what was known is gone
+  void add(const char* name);                      // each clip name of the read, in listing order
+  void commit(bool whole);                         // kept only for a read that began at the first clip
+  bool valid() const { return valid_; }
+  // slot's name and its place in the listing (1-based); false when unknown.
+  bool find(int slot, const char** name, int* pos) const;
+  static void addThunk(void* ctx, const char* name) { static_cast<SlotBook*>(ctx)->add(name); }
+
+ private:
+  static constexpr size_t POOL = 1536;             // the card's names stay under ~800 bytes (#HLFD)
+  static constexpr int SLOTS = 100;
+  char pool_[POOL] = {0};
+  size_t used_ = 0;
+  int16_t off_[SLOTS] = {0};                       // pool offset + 1; 0 = none
+  int16_t pos_[SLOTS] = {0};
+  int count_ = 0;
+  bool filling_ = false;
+  bool valid_ = false;
+};
+
 // A clip name we can put on the wire and in a mesh reply: 5..63 bytes of
 // 0x21..0x7E except '^' (the mesh reply delimiter), ending in ".bin".
 bool isClipName(const char* s);

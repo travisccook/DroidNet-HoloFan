@@ -254,6 +254,46 @@ void SlotNames::endLine() {
   over_ = false;
 }
 
+void SlotBook::clear() {
+  memset(off_, 0, sizeof(off_));
+  used_ = 0;
+  count_ = 0;
+  filling_ = false;
+  valid_ = false;
+}
+
+void SlotBook::begin() {
+  clear();
+  filling_ = true;
+}
+
+void SlotBook::add(const char* name) {
+  if (!filling_) return;
+  ++count_;
+  const int slot = clipLineSlot(name);
+  if (slot < 0 || off_[slot] != 0) return;
+  const size_t n = strlen(name) + 1;
+  if (n > POOL - used_) return;                    // no room: this slot reads the card
+  memcpy(pool_ + used_, name, n);
+  off_[slot] = (int16_t)(used_ + 1);
+  pos_[slot] = (int16_t)count_;
+  used_ += n;
+}
+
+void SlotBook::commit(bool whole) {
+  const bool was = filling_;
+  filling_ = false;
+  valid_ = was && whole;
+  if (!valid_) clear();
+}
+
+bool SlotBook::find(int slot, const char** name, int* pos) const {
+  if (!valid_ || slot < 0 || slot >= SLOTS || off_[slot] == 0) return false;
+  if (name) *name = pool_ + off_[slot] - 1;
+  if (pos) *pos = pos_[slot];
+  return true;
+}
+
 bool isClipName(const char* s) {
   if (!safeArg(s)) return false;
   size_t n = strlen(s);

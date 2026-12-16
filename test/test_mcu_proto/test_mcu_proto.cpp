@@ -643,6 +643,73 @@ void test_raw_line_may_change() {
   TEST_ASSERT_TRUE(rawLineMayChange(""));
 }
 
+
+// 0.9.29: the card's names by slot, from a whole listing read, so #HLFT
+// plays without reading the card again.
+void test_slot_book_keeps_names_and_places_by_slot() {
+  SlotBook b;
+  TEST_ASSERT_FALSE(b.valid());
+  b.begin();
+  const char* names[] = {"00-SW098-white.bin", "notaclip", "07-x.bin", "63-Leia.bin", "07-y.bin"};
+  for (const char* n : names) b.add(n);
+  b.commit(true);
+  TEST_ASSERT_TRUE(b.valid());
+  const char* name = nullptr;
+  int pos = 0;
+  TEST_ASSERT_TRUE(b.find(63, &name, &pos));
+  TEST_ASSERT_EQUAL_STRING("63-Leia.bin", name);
+  TEST_ASSERT_EQUAL(4, pos);                     // place among all names added (the finders' count)
+  TEST_ASSERT_TRUE(b.find(7, &name, &pos));       // the first name with that slot, as SlotFinder
+  TEST_ASSERT_EQUAL_STRING("07-x.bin", name);
+  TEST_ASSERT_EQUAL(3, pos);
+  TEST_ASSERT_TRUE(b.find(0, &name, &pos));
+  TEST_ASSERT_EQUAL(1, pos);
+  TEST_ASSERT_FALSE(b.find(5, &name, &pos));      // not on the card
+  TEST_ASSERT_FALSE(b.find(-1, &name, &pos));
+  TEST_ASSERT_FALSE(b.find(100, &name, &pos));
+}
+
+void test_slot_book_knows_nothing_unless_a_whole_read_committed() {
+  SlotBook b;
+  const char* name = nullptr;
+  int pos = 0;
+  b.begin();
+  b.add("03-a.bin");
+  TEST_ASSERT_FALSE(b.find(3, &name, &pos));      // still filling
+  b.commit(false);                                // a read that did not begin at the first clip
+  TEST_ASSERT_FALSE(b.valid());
+  TEST_ASSERT_FALSE(b.find(3, &name, &pos));
+  b.begin();
+  b.add("03-a.bin");
+  b.commit(true);
+  TEST_ASSERT_TRUE(b.find(3, &name, &pos));
+  b.clear();                                      // the card changed
+  TEST_ASSERT_FALSE(b.valid());
+  TEST_ASSERT_FALSE(b.find(3, &name, &pos));
+  b.begin();                                      // a new read forgets the old names
+  b.add("04-b.bin");
+  b.commit(true);
+  TEST_ASSERT_FALSE(b.find(3, &name, &pos));
+  TEST_ASSERT_TRUE(b.find(4, &name, &pos));
+  TEST_ASSERT_EQUAL(1, pos);
+}
+
+void test_slot_book_leaves_out_a_name_with_no_room() {
+  SlotBook b;
+  b.begin();
+  char n[40];
+  for (int i = 0; i < 100; i++) {                 // 100 x 31 bytes: past the pool
+    snprintf(n, sizeof(n), "%02d-aaaaaaaaaaaaaaaaaaaaaaaa.bin", i);
+    b.add(n);
+  }
+  b.commit(true);
+  const char* name = nullptr;
+  int pos = 0;
+  TEST_ASSERT_TRUE(b.find(0, &name, &pos));
+  TEST_ASSERT_FALSE(b.find(99, &name, &pos));     // not kept: #HLFT reads the card for it
+  TEST_ASSERT_TRUE(b.valid());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_raw_line_may_change);
@@ -691,5 +758,8 @@ int main(int, char**) {
   RUN_TEST(test_parse_list);
   RUN_TEST(test_parse_list_has_no_cap);
   RUN_TEST(test_raw_mesh_allowlist);
+  RUN_TEST(test_slot_book_keeps_names_and_places_by_slot);
+  RUN_TEST(test_slot_book_knows_nothing_unless_a_whole_read_committed);
+  RUN_TEST(test_slot_book_leaves_out_a_name_with_no_room);
   return UNITY_END();
 }

@@ -133,6 +133,7 @@ void FanController::beginLease() {
 
 void FanController::endLease(bool changed) {
   if (!changed) return;                          // nothing to put back (a pending restore stays)
+  book_.clear();                                 // 0.9.29: the card may have changed: read it until the next whole read
   firstKnown_ = false;                           // 0.9.23: the card's first clip may have changed
   if (freshSnapshot_) overridden_ = 0;           // else commands between the leases still win
   restoreArmed_ = pre_.valid;
@@ -494,7 +495,18 @@ void FanController::switchBleIfDue() {
 // it), and the next listing read of ours waits first (listOwed_).
 void FanController::refreshCatalog() {
   holofan::CatalogLine fresh;
-  IndexFinder f(0, playing_[0] ? playing_ : nullptr, &holofan::CatalogLine::addThunk, &fresh);
+  // 0.9.29: the same read fills the names by slot (#HLFT plays from them).
+  struct Sinks {
+    holofan::CatalogLine* line;
+    SlotBook* book;
+    static void add(void* ctx, const char* name) {
+      Sinks* k = static_cast<Sinks*>(ctx);
+      k->line->add(name);
+      k->book->add(name);
+    }
+  } sinks{&fresh, &book_};
+  book_.begin();
+  IndexFinder f(0, playing_[0] ? playing_ : nullptr, &Sinks::add, &sinks);
   bool clean = false;
   bool answered = false;
   bool atStart = false;
@@ -509,6 +521,7 @@ void FanController::refreshCatalog() {
     } else {
       f.restart();
       fresh = holofan::CatalogLine();
+      book_.begin();
       n = listingAgain(&IndexFinder::feedThunk, &f, atStart, &clean);
     }
     if (n > 0) {
@@ -531,10 +544,12 @@ void FanController::refreshCatalog() {
     atStart = clean && !f.endedMidLine();
   }
   if (!answered) {
+    book_.clear();                     // no names known: #HLFT reads the card
     setErr("timeout");                 // keep the old count and line
     return;
   }
   if (!trustRead(f.first(), clean)) {
+    book_.clear();
     // It began with the rest of an earlier listing (#HLFC's get_playinfo got
     // no answer): its count, line and places are not the card's.
     learnPosition(playing_, 0);
@@ -543,6 +558,7 @@ void FanController::refreshCatalog() {
     return;
   }
   dcim_ = fresh;
+  book_.commit(true);
   learnPosition(playing_, f.position());
   updateIndex();
   setErr("none");
@@ -561,6 +577,20 @@ bool FanController::act(const char* cmd, const char* arg) {
   if (buildLine(cmd, args, arg ? 1 : 0, line, sizeof(line)) < 0) { setErr("badname"); return false; }
   if (!link_.send(line)) { setErr("txfail"); return false; }
   link_.collect(nullptr, 0, ACT_SETTLE_QUIET_MS, ACT_SETTLE_MAX_MS);   // its "mculog:" line, if any, is logged
+  setErr("none");
+  return true;
+}
+
+bool FanController::playName(const char* name) {
+  char line[MCU_LINE_MAX];
+  const char* args[1] = {name};
+  if (buildLine("t", args, 1, line, sizeof(line)) < 0) { setErr("badname"); return false; }
+  if (!link_.send(line)) { setErr("txfail"); return false; }
+  static const char* const kPlayFile[1] = {"play file"};
+  if (link_.expect(nullptr, kPlayFile, 1, PLAY_CONFIRM_MS) >= 0)
+    link_.collect(nullptr, 0, PLAY_TAIL_QUIET_MS, ACT_SETTLE_MAX_MS);   // the rest of its line: logged
+  else
+    link_.collect(nullptr, 0, ACT_SETTLE_QUIET_MS, ACT_SETTLE_MAX_MS);  // as act()
   setErr("none");
   return true;
 }
@@ -792,7 +822,15 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
   // after the wait, until a read with nothing owed (after the next PlayInfo
   // poll) starts clean. Asked before the clip-change bookkeeping below, so a
   // clip change nobody asked for that this read shows is still reported.
-  if (listOwed_ && ((c.type == CmdType::PLAY_INDEX && c.param >= 1) || c.type == CmdType::PLAY_SLOT)) {
+  // 0.9.29: a slot the last whole read kept plays from its name: no card
+  // read, so no get_playinfo before one either.
+  char kept[holofan::CLIP_NAME_MAX + 1] = {0};
+  int keptPos = 0;
+  if (c.type == CmdType::PLAY_SLOT) {
+    const char* name = nullptr;
+    if (book_.find(c.param, &name, &keptPos)) strncpy(kept, name, sizeof(kept) - 1);
+  }
+  if (listOwed_ && !kept[0] && ((c.type == CmdType::PLAY_INDEX && c.param >= 1) || c.type == CmdType::PLAY_SLOT)) {
     refreshPlay();
     answeredSinceList_ = false;
   }
@@ -856,10 +894,16 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       learnPosition(f.name(), c.param);
       expectClipUntil_ = timeNow() + EXPECT_CLIP_MS;   // from the "t": the reads before it may take seconds
       // Only "t": the MCU drops a "t" that follows "a" (switcher on) at once.
-      playback = act("t", f.name());
+      playback = playName(f.name());
       break;
     }
-    case CmdType::PLAY_SLOT: {                     // the full listing
+    case CmdType::PLAY_SLOT: {                     // the kept names (0.9.29), else the full listing
+      if (kept[0]) {
+        learnPosition(kept, keptPos);
+        expectClipUntil_ = timeNow() + EXPECT_CLIP_MS;
+        playback = playName(kept);
+        break;
+      }
       SlotFinder f(c.param);
       bool clean = false;
       bool answered = listing(&SlotFinder::feedThunk, &f, &clean) > 0;   // as PLAY_INDEX (0.9.25)
@@ -899,7 +943,7 @@ void FanController::execute(const holofan::Cmd& c, uint32_t now) {
       if (!name[0]) { setErr(answered ? "noslot" : "timeout"); return; }
       learnPosition(name, f.found() && trusted ? f.position() : 0);
       expectClipUntil_ = timeNow() + EXPECT_CLIP_MS;   // as PLAY_INDEX
-      playback = act("t", name);                   // "t" only, as PLAY_INDEX
+      playback = playName(name);                   // "t" only, as PLAY_INDEX
       break;
     }
     case CmdType::PAUSE: playback = act("h"); break;

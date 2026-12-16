@@ -193,8 +193,12 @@ class FakeMcu : public McuLink {
     for (size_t i = 0; i < r.size(); i += 128) feed(ctx, r.data() + i, std::min<size_t>(128, r.size() - i));
     return (int)r.size();
   }
+  // 0.9.29: with playToken the MCU says "mculog:play file." to each "t"
+  // within the wait (the fan's own plays wait for it).
+  bool playToken = false;
   int expect(const char* line, const char* const*, int, uint32_t) override {
     if (line) { drain(); lines.push_back(line); }
+    if (playToken && alive && !lines.empty() && lines.back().rfind("t ", 0) == 0) return 0;
     return -1;
   }
   std::vector<size_t> settles;   // lines.size() at each read-only settle (collect with no buffer)
@@ -398,6 +402,70 @@ void test_idx_follows_play_slot_and_play_index() {
   mcu->playinfo = "PlayInfo \"03-Name.bin\" playing 1 24\n";   // and back to a clip with a known place
   fan->poll(4 * POLL_MS);
   TEST_ASSERT_EQUAL(2, fan->status().fileIndex);
+}
+
+
+// 0.9.29: #HLFT plays from the names READY's listing read kept: no card
+// read before the "t" (each cost ~0.6 s on the droid, 2026-12-16).
+void test_play_slot_after_ready_plays_without_reading_the_card() {
+  fan->begin(0);
+  const size_t before = mcu->lines.size();
+  run(CmdType::PLAY_SLOT, 4);
+  TEST_ASSERT_EQUAL(before + 1, mcu->lines.size());
+  TEST_ASSERT_EQUAL_STRING("t 04-Name.bin\n", mcu->last().c_str());
+  TEST_ASSERT_EQUAL_STRING("none", fan->status().err);
+  mcu->playinfo = "PlayInfo \"04-Name.bin\" playing 1 24\n";
+  fan->poll(POLL_MS);
+  TEST_ASSERT_EQUAL(3, fan->status().fileIndex);   // its place, from the same read
+}
+
+// A clip lease that changed the card: the names kept are gone, so #HLFT
+// reads the card again until the next whole read.
+void test_play_slot_after_a_card_change_reads_the_card() {
+  fan->begin(0);
+  fan->endLease(true);
+  const size_t before = mcu->lines.size();
+  run(CmdType::PLAY_SLOT, 4);
+  bool listed = false;
+  for (size_t i = before; i < mcu->lines.size(); i++) listed = listed || mcu->lines[i] == "s\n";
+  TEST_ASSERT_TRUE(listed);
+  TEST_ASSERT_EQUAL_STRING("t 04-Name.bin\n", mcu->last().c_str());
+}
+
+void test_play_slot_unchanged_lease_keeps_the_names() {
+  fan->begin(0);
+  fan->endLease(false);
+  const size_t before = mcu->lines.size();
+  run(CmdType::PLAY_SLOT, 5);
+  TEST_ASSERT_EQUAL(before + 1, mcu->lines.size());
+  TEST_ASSERT_EQUAL_STRING("t 05-Name.bin\n", mcu->last().c_str());
+}
+
+// A slot the kept names do not have is looked for on the card, as before.
+void test_play_slot_not_kept_reads_the_card() {
+  fan->begin(0);
+  const size_t before = mcu->lines.size();
+  run(CmdType::PLAY_SLOT, 9);
+  bool listed = false;
+  for (size_t i = before; i < mcu->lines.size(); i++) listed = listed || mcu->lines[i] == "s\n";
+  TEST_ASSERT_TRUE(listed);
+  TEST_ASSERT_EQUAL_STRING("noslot", fan->status().err);
+  TEST_ASSERT_EQUAL_STRING("", playsSince(before).c_str());
+}
+
+// 0.9.29: a "t" waits for the MCU's "play file" and goes on at once, so the
+// [mcu] line reaches the WCB as the clip starts (the plain settle held it
+// ACT_SETTLE_QUIET_MS longer); with no "play file", the plain settle.
+void test_a_play_goes_on_once_the_mcu_says_play_file() {
+  mcu->playToken = true;
+  fan->begin(0);
+  run(CmdType::PLAY_SLOT, 4);
+  const size_t t = mcu->lines.size() - 1;
+  TEST_ASSERT_EQUAL_STRING("t 04-Name.bin\n", mcu->lines[t].c_str());
+  TEST_ASSERT_EQUAL(PLAY_TAIL_QUIET_MS, mcu->settleQuietAfter(t));
+  mcu->playToken = false;
+  run(CmdType::PLAY_SLOT, 5);
+  TEST_ASSERT_EQUAL(ACT_SETTLE_QUIET_MS, mcu->settleQuietAfter(mcu->lines.size() - 1));
 }
 
 void test_ready_goes_nomcu_after_silent_polls() {
@@ -1395,6 +1463,7 @@ void test_play_slot_missing_is_noslot() {
 void test_play_slot_reads_again_only_after_a_listing_without_it() {
   fan->begin(0);
   size_t q = mcu->chunkQuiet.size();
+  fan->forgetNames();                                // 0.9.29: the card's listing read, as before
   run(CmdType::PLAY_SLOT, 3);
   TEST_ASSERT_EQUAL(q + 1, mcu->chunkQuiet.size());
   TEST_ASSERT_EQUAL_STRING("t 03-Name.bin\n", mcu->last().c_str());
@@ -1425,6 +1494,7 @@ static void pausedListing() {
 void test_play_slot_after_a_pause_in_a_long_listing() {
   pausedListing();
   size_t n = mcu->lines.size(), q = mcu->chunkQuiet.size();
+  fan->forgetNames();                                // 0.9.29: the card's listing read, as before
   run(CmdType::PLAY_SLOT, 70);
   TEST_ASSERT_EQUAL(q + 2, mcu->chunkQuiet.size());
   TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->chunkQuiet[q + 1]);
@@ -1508,6 +1578,7 @@ void test_no_listing_while_the_mcu_still_prints_an_owed_one() {
   TEST_ASSERT_EQUAL_STRING("get_playinfo\n", mcu->last().c_str());   // asked first: no answer
   TEST_ASSERT_TRUE(mcu->settledAfter(mcu->lines.size() - 1));
   TEST_ASSERT_EQUAL_STRING("timeout", fan->status().err);
+  fan->forgetNames();                                // 0.9.29: the card's listing read, as before
   run(CmdType::PLAY_SLOT, 3, g_clock);
   TEST_ASSERT_EQUAL(s, mcu->count("s\n"));
   TEST_ASSERT_EQUAL_STRING("timeout", fan->status().err);
@@ -1642,6 +1713,7 @@ void test_a_listing_read_after_one_that_may_have_been_cut_settles_first() {
   TEST_ASSERT_EQUAL_STRING("get_playinfo\n", mcu->lines[n - 2].c_str());
   TEST_ASSERT_EQUAL_UINT32(LIST_QUIET_MS, mcu->longestSettleAfter(n - 2));
   mcu->silentPlay = 1;
+  fan->forgetNames();                                // 0.9.29: the card's listing read, as before
   run(CmdType::PLAY_SLOT, 4);
   TEST_ASSERT_EQUAL_STRING("get_playinfo\n", mcu->lines[n].c_str());
   TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[n + 1].c_str());
@@ -1675,6 +1747,7 @@ void test_a_clean_listing_is_read_once_with_no_wait() {
   n = mcu->lines.size();
   q = mcu->chunkQuiet.size();
   st = mcu->settles.size();
+  fan->forgetNames();                                // 0.9.29: the card's listing read, as before
   run(CmdType::PLAY_SLOT, 75, 2 * POLL_MS);
   TEST_ASSERT_EQUAL(n + 2, mcu->lines.size());
   TEST_ASSERT_EQUAL_STRING("t 75-LongClipName.bin\n", mcu->lines[n + 1].c_str());
@@ -1694,6 +1767,7 @@ static void leftoverFromAnotherReader();
 void test_ready_then_play_slot_asks_instead_of_waiting() {
   fan->begin(0);
   size_t n = mcu->lines.size(), st = mcu->settles.size();
+  fan->forgetNames();                                // 0.9.29: the card's listing read, as before
   run(CmdType::PLAY_SLOT, 3);
   TEST_ASSERT_EQUAL(n + 3, mcu->lines.size());
   TEST_ASSERT_EQUAL_STRING("get_playinfo\n", mcu->lines[n].c_str());
@@ -1824,6 +1898,7 @@ void test_an_answer_during_a_pause_with_no_first_clip_known_plays_no_wrong_clip(
 void test_play_slot_plays_what_a_read_past_the_first_clip_found_at_once() {
   leftoverFromAnotherReader();
   size_t n = mcu->lines.size(), q = mcu->chunkQuiet.size(), st = mcu->settles.size();
+  fan->forgetNames();                                // 0.9.29: the card's listing read, as before
   run(CmdType::PLAY_SLOT, 70, POLL_MS);
   TEST_ASSERT_EQUAL(n + 2, mcu->lines.size());      // s, t
   TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[n].c_str());
@@ -1844,6 +1919,7 @@ void test_play_slot_plays_what_a_read_past_the_first_clip_found_at_once() {
 void test_play_slot_reads_again_when_it_found_the_read_first_clip() {
   leftoverFromAnotherReader();                       // the read begins at the 51st clip
   size_t n = mcu->lines.size(), q = mcu->chunkQuiet.size();
+  fan->forgetNames();                                // 0.9.29: the card's listing read, as before
   run(CmdType::PLAY_SLOT, 50, POLL_MS);
   TEST_ASSERT_EQUAL_STRING("t 50-LongClipName.bin\n", playsSince(n).c_str());
   TEST_ASSERT_EQUAL(q + 2, mcu->chunkQuiet.size());
@@ -1858,6 +1934,7 @@ void test_play_slot_reads_again_when_it_found_a_last_line_a_pause_cut() {
   mcu->secondGapAt = 20 * 20 + 19;                   // ... and ends after "70-LongClipName.bin"
   mcu->secondGapMs = 600;
   size_t n = mcu->lines.size(), q = mcu->chunkQuiet.size();
+  fan->forgetNames();                                // 0.9.29: the card's listing read, as before
   run(CmdType::PLAY_SLOT, 70, POLL_MS);
   TEST_ASSERT_EQUAL_STRING("t 70-LongClipName.bin\n", playsSince(n).c_str());
   TEST_ASSERT_EQUAL(q + 2, mcu->chunkQuiet.size());   // read twice
@@ -2237,6 +2314,7 @@ void test_a_clip_named_playinfo_is_no_answer() {
   fan->poll(POLL_MS);
   TEST_ASSERT_EQUAL((int)FanState::READY, (int)fan->status().state);
   size_t n = mcu->lines.size();
+  fan->forgetNames();                                // 0.9.29: the card's listing read, as before
   run(CmdType::PLAY_SLOT, 3, POLL_MS);
   TEST_ASSERT_EQUAL_STRING("get_playinfo\n", mcu->lines[n].c_str());   // asked first: no answer either
   TEST_ASSERT_EQUAL_STRING("s\n", mcu->lines[n + 1].c_str());
@@ -2301,6 +2379,23 @@ void test_ready_at_a_nomcu_retry_from_an_unparsed_reply_reads_no_clean_listing()
   TEST_ASSERT_EQUAL((int)FanState::READY, (int)f.status().state);
   TEST_ASSERT_EQUAL(0, f.clipCount());
   TEST_ASSERT_EQUAL_STRING("timeout", f.status().err);
+}
+
+// 0.9.29: a READY read that did not begin at the card's first clip keeps no
+// names: #HLFT reads the card.
+void test_play_slot_after_an_untrusted_ready_read_reads_the_card() {
+  LeadingRestMcu m;
+  FanController f(m);
+  readyFromAnUnparsedReply(m);
+  f.begin(0);
+  m.playinfo = "PlayInfo \"02-Name.bin\" playing 8 24\n";
+  f.poll(POLL_MS);
+  const size_t before = m.lines.size();
+  f.execute(Cmd(CmdType::PLAY_SLOT, 4), POLL_MS);
+  bool listed = false;
+  for (size_t i = before; i < m.lines.size(); i++) listed = listed || m.lines[i] == "s\n";
+  TEST_ASSERT_TRUE(listed);
+  TEST_ASSERT_EQUAL_STRING("t 04-Name.bin\n", m.last().c_str());
 }
 
 // A READY from a get_setting that parsed: what the MCU says between that
@@ -2477,6 +2572,7 @@ void test_catalog_that_fits_is_not_settled() {
 void test_play_slot_after_a_cut_listing_settles_before_t() {
   mcu->list = longListing(80);
   fan->begin(0);
+  fan->forgetNames();                                // 0.9.29: the card's listing read, as before
   run(CmdType::PLAY_SLOT, 3);
   size_t s = mcu->indexOf("s\n", 1);
   TEST_ASSERT_TRUE(s != (size_t)-1);
@@ -2657,6 +2753,7 @@ void test_play_index_without_any_listing_is_timeout() {
 void test_play_slot_without_any_listing_is_timeout() {
   fan->begin(0);
   mcu->list = "";
+  fan->forgetNames();                                // 0.9.29: the card's listing read, as before
   run(CmdType::PLAY_SLOT, 4);
   TEST_ASSERT_EQUAL_STRING("timeout", fan->status().err);
   TEST_ASSERT_EQUAL(0, mcu->count("t 04-Name.bin\n"));
@@ -2868,6 +2965,12 @@ int main(int, char**) {
   RUN_TEST(test_nomcu_drops_actions);
   RUN_TEST(test_nomcu_recovers_on_retry);
   RUN_TEST(test_poll_cadence_and_update);
+  RUN_TEST(test_play_slot_after_ready_plays_without_reading_the_card);
+  RUN_TEST(test_play_slot_after_a_card_change_reads_the_card);
+  RUN_TEST(test_play_slot_unchanged_lease_keeps_the_names);
+  RUN_TEST(test_play_slot_not_kept_reads_the_card);
+  RUN_TEST(test_play_slot_after_an_untrusted_ready_read_reads_the_card);
+  RUN_TEST(test_a_play_goes_on_once_the_mcu_says_play_file);
   RUN_TEST(test_ready_goes_nomcu_after_silent_polls);
   RUN_TEST(test_play_index_sends_only_the_name);
   RUN_TEST(test_play_index_out_of_range);

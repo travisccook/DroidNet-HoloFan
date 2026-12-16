@@ -141,6 +141,12 @@ constexpr int      VOLUME_READS = 3;            // setVolumeChecked: get_setting
 // "h" and CT: read until it has been quiet this long, at most ACT_SETTLE_MAX_MS.
 constexpr uint32_t ACT_SETTLE_QUIET_MS = 300;
 constexpr uint32_t ACT_SETTLE_MAX_MS = 3000;
+// 0.9.29: a "t" waits at most this long for the MCU's "mculog:play file."
+// (it came within 250 ms on the bench, ListRunner's LIST_CONFIRM_MS), then
+// reads PLAY_TAIL_QUIET_MS of quiet for the rest of that line; with no
+// "play file", the plain settle.
+constexpr uint32_t PLAY_CONFIRM_MS = 300;
+constexpr uint32_t PLAY_TAIL_QUIET_MS = 30;
 // The same after the wake bytes and after a query that got no answer (0.9.8).
 constexpr uint32_t QUERY_SETTLE_QUIET_MS = 300;
 constexpr uint32_t QUERY_SETTLE_MAX_MS = 1000;
@@ -279,6 +285,9 @@ class FanController {
   // lease): the card's clip count and #HLFD's line. A refresh that got no
   // answer keeps the ones before.
   int clipCount() const { return dcim_.count(); }
+  // 0.9.29: drop the names kept by slot: #HLFT reads the card for every
+  // slot until the next whole read (as after a clip lease that changed it).
+  void forgetNames() { book_.clear(); }
   const holofan::CatalogLine& catalogLine() const { return dcim_; }
   // The MCU has answered get_setting at least once since boot (OTA validity gate).
   bool mcuAnswered() const { return answered_; }
@@ -354,6 +363,7 @@ class FanController {
   // listed). idx= shows it while that clip plays (updateIndex).
   void learnPosition(const char* name, int pos);
   bool act(const char* cmd, const char* arg = nullptr);
+  bool playName(const char* name);    // 0.9.29: "t <name>", on at the MCU's "play file"
   void setErr(const char* e);
   void updateIndex();
   // parsed: READY came from a reply that parses (recover()'s `parsed`).
@@ -363,6 +373,7 @@ class FanController {
   McuLink&         link_;
   holofan::Status  st_;
   holofan::CatalogLine dcim_;          // 0.9.23: the count and #HLFD's line, not the names
+  SlotBook book_;                      // 0.9.29: the names by slot from the last whole read
   char     posName_[holofan::CLIP_NAME_MAX + 1] = {0};   // the clip whose listing position is known ...
   int      posIndex_ = 0;              // ... and that position (1-based; 0 = not listed)
   char     playing_[holofan::CLIP_NAME_MAX + 1] = {0};   // full PlayInfo name
