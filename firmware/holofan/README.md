@@ -175,6 +175,51 @@ the code is meant to do, not a result. Start with ./build.sh.
           tools/bench/ota_fan.sh                    still OTAs (its 60 s poll covers a
                                                     20 s hold plus the join)
 
+## 0.9.30: not yet tried on a fan
+
+0.9.30 rides out a brownout (a dip under the detector's 2.51 V) instead of
+restarting the ESP (docs/HOW_IT_WORKS.md section 7; components/bod_guard,
+lib/FanLogic/BrownoutRide.h). It has passed the native tests and builds
+with ESP-IDF; it has not run on a fan. The EXPECT column is what the code
+is meant to do, not a result. Keep the HoloFan down (lift lowered) for B3-B5:
+a dip test can still end in a restart.
+
+    STEP  WHAT                                      EXPECT
+    ----  ----------------------------------------  ----------------------------------------
+    B1    OTA from 0.9.29, then #HLI and #HLFQ      HoloFan 0.9.30 kept (marked valid once
+                                                    a mesh frame arrives; no mesh frame in
+                                                    30 s: the bootloader goes back to
+                                                    0.9.29 by itself); console "[fan]
+                                                    brownout ride-through on"; #HLFQ
+                                                    bod=0/0. The first boot after this OTA
+                                                    may not put the volume back or say
+                                                    "restarted after an OTA": the RAM
+                                                    records moved (0x3fcb4d40 to
+                                                    0x3fcb4f1c), so 0.9.29's are not found
+    B2    play clips at volume 1 for 10 min         no restart; any "[fan] brownout
+                                                    ridden" line has ms= of a few ms
+    B3    #HLFY1030 (volume 3, radio on, 30 s)      "[test] ... no reset"; "[fan] brownout
+          with a loud clip, then #HLFQ              ridden (n=.., ms=..)" lines, at most
+                                                    one per 10 s; bod= counts them. A
+                                                    restart says why: "[fan] restarted
+                                                    (rst=9), brownout storm" or "too long"
+    B4    a Sync of a few clips, with a clip        the Sync finishes; dips are ridden
+          playing at volume 2 or 3                  ("in maintenance" in the line, sent
+                                                    after the return)
+    B5    #HLFE3730 after B3                        the [sag] report as on 0.9.29, then
+                                                    "[sag] done"; #HLFQ's bod= goes on
+                                                    counting afterwards
+    B6    #HLFO20, then #HLFO08 right after a dip   the radio ends at the last power set
+          (both within 250 ms is hard to time:      (#HLFQ txp=, console "the radio is
+          watch that txp= is right afterwards)      at ..")
+    B7    an OTA (B1) with a clip at volume 2      the OTA completes; a dip during a
+                                                    flash write restarts (plain "(rst=9)")
+                                                    and the old image stays
+
+If 0.9.30 misbehaves: OTA a 0.9.29 build (main a910864) back; release/
+still holds 0.9.22. An image that never reaches the mesh rolls back to the
+other slot by itself within 30 s.
+
 ## 0.9.27: not yet tried on a fan
 
 0.9.27 is 0.9.26 with the work first built as 0.9.23, never released

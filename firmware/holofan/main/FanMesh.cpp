@@ -1,5 +1,7 @@
 #include "FanMesh.h"
 #include <atomic>
+#include "BodGuard.h"
+#include "BrownoutRide.h"
 #include <stdio.h>
 #include <string.h>
 #include "ClipList.h"
@@ -242,9 +244,37 @@ static void answerListInfo(uint8_t sender) {
   sendListLine(r, slots, nSlots);
 }
 
+// 0.9.30: during a brownout hold (BodGuard.h) the radio transmits at
+// BOD_HOLD_TX_DBM; s_txRestore is what it goes back to. Every TX power change
+// runs in this task (the #HLFJ probe starts only after txCutEnd()).
+static bool   s_txCut = false;
+static int8_t s_txRestore = 0;
+static std::atomic<bool> s_inMaint{false};            // for the brownout report, read by the guard task
+
+static void txCutEnd() {
+  if (!s_txCut) return;
+  s_txCut = false;
+  esp_wifi_set_max_tx_power(s_txRestore);            // fails only with Wi-Fi stopped, which resets it anyway
+}
+
+static void bodTxLoop() {
+  if (sagRunning() || s_loud.active()) { txCutEnd(); return; }
+  bool hold = bodHolding();
+  if (!hold) { txCutEnd(); return; }
+  if (s_txCut) return;
+  int8_t q = 0;
+  constexpr int8_t CUT = fanlogic::BOD_HOLD_TX_DBM * 4;
+  if (esp_wifi_get_max_tx_power(&q) != ESP_OK || q <= CUT) return;
+  if (esp_wifi_set_max_tx_power(CUT) != ESP_OK) return;
+  s_txRestore = q;
+  s_txCut = true;
+}
+
 // Wi-Fi must be started. The radio keeps to steps (2, 5, 7, 8.5, 11, 13, 14,
-// 15, 16.5, 18, 20 dBm) and takes the one at or under what is asked.
+// 15, 16.5, 18, 20 dBm) and takes the one at or under what is asked. During
+// a brownout hold the new power waits for the hold's end.
 static void setTxPower(int quarterDbm) {
+  if (s_txCut) { s_txRestore = (int8_t)quarterDbm; return; }
   esp_err_t err = esp_wifi_set_max_tx_power((int8_t)quarterDbm);
   if (err != ESP_OK) con("[mesh] TX power %d/4 dBm not set: %s", quarterDbm, esp_err_to_name(err));
 }
@@ -448,6 +478,7 @@ static void runFan(const holofan::Cmd& c, uint8_t sender) {
         con("[probe] refused: the radio is not on the mesh");
         return;
       }
+      txCutEnd();                                  // the probe reads the power it puts back
       if (!sagStartProbe(c.param, probeSend)) { con("[probe] refused: an instrument is running"); return; }
       con("[probe] levels %d-%d at %d dBm, %d frames each (~%d s): NO brownout reset until it ends", c.param / 10000,
           c.param / 1000 % 10, c.param % 1000, fanlogic::PROBE_FRAMES,
@@ -920,6 +951,8 @@ static void meshTask(void*) {
       if (radioStart()) s_node.rejoin();
     }
     maintVolumeLoop();
+    s_inMaint.store(s_maint.state() != maint::State::MESH);
+    bodTxLoop();
     vTaskDelay(pdMS_TO_TICKS(LOOP_MS));
   }
 }
@@ -953,6 +986,18 @@ void fanMeshStart() {
   // The saved Bluetooth choice (#HLFA, off when never saved), applied once by
   // the MCU task after its handshake: no off/on blip at boot when it is on.
   fanMcuPost(holofan::Cmd(holofan::CmdType::BLUETOOTH, configstore::loadBluetooth() ? 1 : 0));
+  // 0.9.30: the brownout guard's report goes out like any [fan] line (to the
+  // WCB that last commanded the fan); a restart it decides says why at the
+  // next boot ("[fan] restarted (rst=9), brownout too long").
+  BodHooks hooks;
+  hooks.canReport = fanMeshCanSend;
+  hooks.report = [](const char* line) { con("%s", line); };
+  hooks.inMaint = []() { return s_inMaint.load(); };
+  hooks.beforeRestart = [](uint8_t why) {
+    fanMcuHoldForRestart();
+    fanlogic::termRecordSetBrownout(s_termRec, why);
+  };
+  bodSetHooks(hooks);
   s_wifiOk = MeshRadioIdf::initWifi();
   s_maintOk = s_wifiOk && maintidf::init();
   xTaskCreate(meshTask, "mesh", 4608, nullptr, 6, nullptr);   // 0.9.18: was 6144; bench 2026-11-13: 2.5 KB used at most

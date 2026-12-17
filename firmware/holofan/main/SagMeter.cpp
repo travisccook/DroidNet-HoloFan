@@ -1,5 +1,6 @@
 #include "SagMeter.h"
 #include <atomic>
+#include "BodGuard.h"
 #include "Console.h"
 #include "SagLog.h"
 #include "esp_attr.h"
@@ -28,25 +29,20 @@ static constexpr uint32_t SETTLE_US = 20;     // after a threshold change, befor
 static constexpr uint32_t PROBE_WINDOW_MS = 10;
 static constexpr uint32_t PROBE_PERIOD_MS = 100;
 
-// The threshold above 2.51 V must not reset the chip, close the flash or
-// power the RF down at every small dip (IDF's esp_brownout_init enables all
-// three in interrupt mode).
+// The threshold above 2.51 V must not raise the brownout interrupt, close
+// the flash or power the RF down at every small dip. 0.9.30: bodPause() turns
+// all three off and stops the ride-through (BodGuard.h), whose guard task
+// would otherwise read and clear the same latch.
 static void takeHardware() {
   s_holding = true;
-  brownout_ll_intr_enable(false);
-  brownout_ll_enable_flash_suspend(false);
-  brownout_ll_enable_rf_power_down(false);
+  bodPause();
 }
 
-// Back to esp_brownout_init's configuration: CONFIG level, flash close, RF
-// power-down, interrupt (whose handler resets the chip).
+// Back to the configured level, then the ride-through's configuration
+// (bodResume; ESP-IDF's, whose handler restarts the chip, if it never
+// started).
 static void giveHardware() {
-  brownout_ll_set_threshold(CONFIG_ESP_BROWNOUT_DET_LVL);
-  esp_rom_delay_us(SETTLE_US);
-  brownout_ll_intr_clear();
-  brownout_ll_enable_flash_suspend(true);
-  brownout_ll_enable_rf_power_down(true);
-  brownout_ll_intr_enable(true);
+  bodResume();
   s_holding = false;
 }
 

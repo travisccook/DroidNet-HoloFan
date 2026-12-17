@@ -320,6 +320,56 @@ seen again that day: every later boot was a power-up (rst=1).
 `#HLFQ` reports the last reset reason (rst=9 is a brownout);
 docs/SERIAL_COMMANDS.md has the bench instruments.
 
+Since 0.9.30 the fan rides out a short brownout instead of restarting (built
+and host-tested; not yet tried on a fan). Up to 0.9.29 ESP-IDF's brownout
+handler restarted the ESP at every dip under the detector's level (level 7,
+about 2.51 V, the most lenient there is), often in the middle of an upload.
+During `#HLFE` runs, which turn that restart off, the ESP went under 2.51 V
+and kept running and reporting. 2.51 V is below the ESP8684's rated minimum
+supply (3.0 V, its datasheet), so what the fan rides through is a brief dip outside the
+chip's specification; the limits below keep it brief.
+
+The detector stays at level 7 and still raises an interrupt; 0.9.30 puts its
+own handler in ESP-IDF's place (firmware/holofan/components/bod_guard; the
+rules are lib/FanLogic/BrownoutRide.h). At a dip:
+
+    a flash write or erase    restart at once, as ESP-IDF did (rst=9), with
+    under way                 the detector's flash close on during the write.
+                              A page program or an erase at that voltage may
+                              leave bad bits nothing checks. An OTA cut short
+                              leaves the old image running (the new one is
+                              only chosen at the end, after its check); NVS
+                              is built to survive a cut write
+    anything else             a guard task looks every 1 ms whether the
+                              detector tripped again. The first look with no
+                              new trip ends the dip: it is counted and the
+                              fan goes on
+    still low after 50 ms     restart (esp_restart, reported rst=9). Sound
+                              follows the wave (a 20 Hz bass note dips for at
+                              most 25 ms) and a mesh frame is on air for
+                              0.4 ms, so 50 ms under 2.51 V is a supply that
+                              has dropped, not a dip
+    20 dips, or 200 ms under  restart the same way (a "storm"). At volume 3
+    the level, within 1 s     the measured share under 2.51 V is 0.15 %,
+                              1.5 ms a second
+
+After each dip, for 250 ms (the hold), flash writes wait (at most 300 ms
+each: the mesh task saves too and must keep answering within the mesh's
+500 ms retry window), each new SPI upload window waits, and the radio
+transmits at 2 dBm, then goes back to its power. The detector no longer
+powers the radio down or closes the flash at a dip (it did both under
+ESP-IDF's handler, which then restarted). The task watchdog and the
+interrupt watchdog are untouched, so a hang still restarts the ESP. While
+`#HLFE` or `#HLFJ` runs, the instrument has the detector and nothing is
+ridden or restarted (as before).
+
+What the fan says: "[fan] brownout ridden (n=<dips>, ms=<longest>,
+total=<since boot>)" at most every 10 s, and a restart it chose says why at
+the next boot ("[fan] restarted (rst=9), brownout too long" or "...,
+brownout storm"); `#HLFQ` has bod=<ridden>/<longest ms>
+(docs/SERIAL_COMMANDS.md). This does nothing for the picture skipping or
+the red tint while sound plays: the MCU and the LEDs see the same dips.
+
 ## 8. Clip lists (HoloFan 0.9.22)
 
 HoloFan 0.9.22 plays a clip list by itself: one line, `#HLFH...`, gives

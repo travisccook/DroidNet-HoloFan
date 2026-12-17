@@ -23,7 +23,8 @@ struct TermRecord {
   uint8_t  target;       // the WCB (node id) that last sent the fan an #HLF/#HLZ command
   uint8_t  maint;        // 1: in maintenance (left the mesh to join Wi-Fi)
   uint8_t  planned;      // 1: the fan restarted itself (the reboot of an OTA, a console restart)
-  uint8_t  pad;
+  uint8_t  why;          // 0.9.30: 1 brownout too long, 2 brownout storm (BodWhy); was padding, 0
+                         // in a record written by 0.9.29 or older
   uint32_t check;
 };
 
@@ -64,12 +65,23 @@ inline void termRecordSetPlanned(TermRecord& r) {
   termRecordSeal(r);
 }
 
+// 0.9.30: right before the fan's own restart on a brownout it did not ride
+// out (BrownoutRide.h): 1 too long, 2 a storm. Not "planned": the supply
+// failed.
+inline void termRecordSetBrownout(TermRecord& r, uint8_t why) {
+  if (!termRecordValid(r)) return;
+  r.why = why;
+  termRecordSeal(r);
+}
+
 // At boot, with esp_reset_reason(): the line to send the record's target,
 //   "[fan] restarted (rst=9)"
 //   "[fan] restarted (rst=9), in maintenance"
+//   "[fan] restarted (rst=9), brownout too long"            (0.9.30)
+//   "[fan] restarted (rst=9), brownout storm, in maintenance" (0.9.30)
 //   "[fan] restarted after an OTA or restart (rst=3)"
 // Returns its length, 0 when the record is not valid (no line), or -1 when it
-// does not fit in `size`. A valid record keeps its target and has both flags
+// does not fit in `size`. A valid record keeps its target and has its flags
 // cleared afterwards: the new boot is on the mesh, and its own restart is
 // not planned.
 inline int restartReport(TermRecord& r, int rst, char* out, size_t size) {
@@ -77,9 +89,13 @@ inline int restartReport(TermRecord& r, int rst, char* out, size_t size) {
   if (!termRecordValid(r)) return 0;
   int n;
   if (r.planned) n = snprintf(out, size, "[fan] restarted after an OTA or restart (rst=%d)", rst);
-  else n = snprintf(out, size, "[fan] restarted (rst=%d)%s", rst, r.maint ? ", in maintenance" : "");
+  else
+    n = snprintf(out, size, "[fan] restarted (rst=%d)%s%s", rst,
+                 r.why == 1 ? ", brownout too long" : r.why == 2 ? ", brownout storm" : "",
+                 r.maint ? ", in maintenance" : "");
   r.maint = 0;
   r.planned = 0;
+  r.why = 0;
   termRecordSeal(r);
   if (n < 0 || (size_t)n >= size) {
     if (size > 0) out[0] = '\0';
