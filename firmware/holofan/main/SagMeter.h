@@ -10,7 +10,8 @@
 // panic handler restarts it). Every software restart keeps the analog
 // threshold and the bootloader arms a direct brownout reset at it, so a
 // shutdown handler and a panic-handler wrapper (0.9.7) put 2.51 V back first.
-// At the end IDF's configuration is restored and the report goes to RTERM.
+// At the end the brownout ride-through (0.9.30, BodGuard.h) takes the
+// detector back at 2.51 V and the report goes to RTERM.
 #ifndef FAN_SAG_METER_H
 #define FAN_SAG_METER_H
 #include <stddef.h>

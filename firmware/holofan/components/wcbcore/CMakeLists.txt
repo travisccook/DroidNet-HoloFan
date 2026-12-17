@@ -11,6 +11,7 @@ idf_component_register(
        ${LIB}/FanLogic/FanController.cpp
        ${LIB}/FanLogic/LoudTest.cpp
        ${LIB}/FanLogic/SagLog.cpp
+       ${LIB}/FanLogic/BrownoutRide.cpp
        ${LIB}/FanLogic/ClipOps.cpp
        ${LIB}/FanLogic/FrameRing.cpp
        ${LIB}/FanLogic/ChunkFeed.cpp

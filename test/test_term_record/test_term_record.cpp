@@ -181,6 +181,43 @@ void test_boot_line_unchanged_when_rst_does_not_fit() {
   TEST_ASSERT_EQUAL_STRING("[fan] MCU at connect: settings not read; clip ?; rst=9", fits);
 }
 
+// 0.9.30: the fan restarted itself on a brownout it could not ride out.
+void test_brownout_restart_says_why_once() {
+  TermRecord r = garbage();
+  termRecordSet(r, 4);
+  termRecordSetBrownout(r, 1);
+  restartReport(r, 9, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("[fan] restarted (rst=9), brownout too long", out);
+  restartReport(r, 9, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("[fan] restarted (rst=9)", out);
+  termRecordSetBrownout(r, 2);
+  termRecordSetMaint(r, true);
+  restartReport(r, 9, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("[fan] restarted (rst=9), brownout storm, in maintenance", out);
+}
+
+// Not "restarted after": DroidNet reads that prefix as a planned restart.
+void test_brownout_restart_is_not_planned_wording() {
+  TermRecord r = garbage();
+  termRecordSet(r, 4);
+  termRecordSetBrownout(r, 1);
+  restartReport(r, 9, out, sizeof(out));
+  TEST_ASSERT_TRUE(strncmp(out, "[fan] restarted after", 21) != 0);
+}
+
+// A record written by 0.9.29 or older has why = 0 (its pad byte).
+void test_unknown_why_reads_as_none() {
+  TermRecord r = garbage();
+  termRecordSet(r, 4);
+  r.why = 7;
+  termRecordSeal(r);
+  restartReport(r, 9, out, sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("[fan] restarted (rst=9)", out);
+  TermRecord bad = garbage();
+  termRecordSetBrownout(bad, 1);                        // nobody to tell
+  TEST_ASSERT_FALSE(termRecordValid(bad));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_garbage_gives_no_line);
@@ -198,5 +235,8 @@ int main(int, char**) {
   RUN_TEST(test_the_record_survives_a_copy);
   RUN_TEST(test_boot_line_gets_its_reset_reason);
   RUN_TEST(test_boot_line_unchanged_when_rst_does_not_fit);
+  RUN_TEST(test_brownout_restart_says_why_once);
+  RUN_TEST(test_brownout_restart_is_not_planned_wording);
+  RUN_TEST(test_unknown_why_reads_as_none);
   return UNITY_END();
 }

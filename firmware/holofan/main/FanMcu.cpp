@@ -1,5 +1,6 @@
 #include "MaintStart.h"
 #include "FanMcu.h"
+#include "BodGuard.h"
 #include <atomic>
 #include <stdio.h>
 #include <string.h>
@@ -63,11 +64,11 @@ static void publish() {
   s_link.lastRx(last, sizeof(last));
   snprintf(diag, sizeof(diag),
            "#HL:FANDIAG st=%s rxb=%lu tx=%lu tries=%lu ans=%d rx5=%d/%d sync18=%d/%d rst=%d chg=%lu v0=%d txp=%d "
-           "hwm=%lu/%lu last=%s",
+           "bod=%lu/%lu hwm=%lu/%lu last=%s",
            s_fan.status().state == holofan::FanState::READY ? "READY" : "NOMCU", (unsigned long)s_link.rxBytes(),
            (unsigned long)s_link.txLines(), (unsigned long)s_fan.queryTries(), s_fan.mcuAnswered() ? 1 : 0, s_rxHigh,
            s_rxDriven, s_syncHigh, s_syncDriven, (int)esp_reset_reason(), (unsigned long)s_fan.unprompted(),
-           s_fan.bootVolume(), fanMeshTxDbm(), (unsigned long)mcuFree, (unsigned long)fanMeshStackFree(), last);
+           s_fan.bootVolume(), fanMeshTxDbm(), (unsigned long)bodRidden(), (unsigned long)bodLongestMs(), (unsigned long)mcuFree, (unsigned long)fanMeshStackFree(), last);
   xSemaphoreTake(s_lock, portMAX_DELAY);
   s_status = s_fan.status();
   s_dcim = s_fan.catalogLine();

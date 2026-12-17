@@ -1,4 +1,6 @@
 #include "McuSpi.h"
+#include "BodGuard.h"
+#include "BrownoutRide.h"
 #include "driver/gpio.h"
 #include "esp_attr.h"
 #include <stdio.h>
@@ -84,6 +86,9 @@ void McuSpi::SyncPin::yield() { taskYIELD(); }
 void McuSpi::SyncPin::delayMs(uint32_t ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }
 
 bool McuSpi::beforeFrame() {
+  // 0.9.30: a new window waits out a brownout hold (at most
+  // BOD_DEFER_MAX_MS); between windows the MCU waits for us anyway.
+  if (inWindow_ == 0) bodWaitQuiet(fanlogic::BOD_DEFER_MAX_MS);
   bool ok = sync_.beforeFrame();
   if (!ok) ESP_LOGW(TAG, "GPIO18 credit: never HIGH, pending=%d", sync_.pending());
   return ok;

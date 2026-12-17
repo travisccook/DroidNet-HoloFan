@@ -260,14 +260,17 @@ Queries (reply, from the fan's cached state; never waits on the MCU):
 
 Diagnostics (bench):
 
-    #HLFQ -> #HL:FANDIAG st=.. rxb=.. tx=.. tries=.. ans=.. rx5=.. sync18=.. rst=.. chg=.. v0=.. txp=.. hwm=.. last=..
+    #HLFQ -> #HL:FANDIAG st=.. rxb=.. tx=.. tries=.. ans=.. rx5=.. sync18=.. rst=.. chg=.. v0=.. txp=.. bod=.. hwm=.. last=..
              MCU link counters: rxb bytes from the MCU (0 = it never
              answered), tx lines sent, tries get_setting attempts, rst the
              ESP's last reset reason (1 power-on, 3 software, 9 brownout),
              chg the changes nobody commanded (0.9.8, see below), v0 the
              volume the MCU reported at the first connect (0.9.8; 0 = not
              read), txp the mesh TX power in dBm (0.9.10; 8 = the
-             default), hwm <mcu>/<mesh>: the stack high-water marks of
+             default), bod <ridden>/<ms> (HoloFan 0.9.30, not yet
+             tried on a fan): the brownouts ridden out since boot and the
+             longest of them in ms (docs/HOW_IT_WORKS.md section 7), hwm
+             <mcu>/<mesh>: the stack high-water marks of
              the MCU task and the mesh task, in bytes (the least free
              stack each has had since boot, read once a second; HoloFan
              0.9.22; on a fan 1736/2088, before and after lists; it can
@@ -292,7 +295,13 @@ Diagnostics (bench):
              alone (RAM kept through a short supply dip), 3 software, 4
              crash, 5-7 watchdog, 9 brownout. ", in maintenance" is added
              when the restart came in maintenance mode, which the restart
-             ends. "[fan] restarted after an OTA or restart (rst=3)"
+             ends. HoloFan 0.9.30 (not yet tried on a fan): ", brownout
+             too long" or ", brownout storm" comes before it when the fan
+             restarted itself because the supply stayed under the brownout
+             level for 50 ms or dipped 20 times (or for 200 ms) within 1 s:
+             "[fan] restarted (rst=9), brownout storm, in maintenance".
+             A plain "(rst=9)" since 0.9.30 is a dip during a flash write,
+             or one before the ride-through started at boot "[fan] restarted after an OTA or restart (rst=3)"
              instead when the fan restarted itself: the reboot that ends an
              OTA, a rollback, the console's "mesh restart", or a #HLFY
              radio that did not come back. Nothing is sent after a real
@@ -309,6 +318,17 @@ Diagnostics (bench):
              first command back. A raw #HLFX line that can change the MCU
              makes the next read a new baseline (no report)
              "[mcu] mculog:...": what the MCU prints by itself (0.9.2)
+             "[fan] brownout ridden (n=3, ms=2, total=17)" (HoloFan 0.9.30,
+             not yet tried on a fan): the ESP rode out n brownouts (dips
+             under the detector's 2.51 V) since the last such line, the
+             longest lasting ms milliseconds (1 ms steps; it includes the
+             1 ms look that found it over), total since boot. At most one
+             line every 10 s, so a burst of dips is one line; ", in
+             maintenance" when one came in maintenance mode, where the
+             line waits until the fan is back on the mesh and has a
+             command. The console shows "[fan] brownout for <ms> ms:
+             restarting" or "[fan] brownout storm: restarting" right
+             before a restart the fan chose
     #HLFX<cmd> [args]   one raw line to the MCU; its reply comes back as an
              RTERM line ([TERM:16][mcu] ...). Over the mesh only read and
              playback commands pass (never v, u, w or y). 0.9.19 (not
